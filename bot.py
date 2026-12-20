@@ -32,6 +32,7 @@ import qrcode
 from bson import ObjectId
 from account_manager import AccountManager
 import secure_store
+import ui_theme
 
 # ---------- .env LOAD ----------
 load_dotenv()
@@ -983,7 +984,7 @@ async def send_join_message(event):
     if not buttons:
         return
     buttons.append([Button.inline("✅ Check Again", b"check_join", style="success")])
-    msg = "🔒 **You must join the channels below to use the bot.**"
+    msg = ui_theme.join_required()
     if is_callback:
         await event.edit(msg, buttons=buttons)
     else:
@@ -991,13 +992,7 @@ async def send_join_message(event):
 
 # ---------- WELCOME / MAIN MENU ----------
 async def show_welcome_menu(event, user_id):
-    welcome_msg = (
-        f"👋 **Welcome to the {ctx()['display_name']}!**\n\n"
-        "🔐 **Buy Telegram Accounts** – Get login OTP & 2FA password instantly.\n"
-        "💳 **Deposit via UPI/QR** – Send payment screenshot for approval.\n"
-        "🌍 **Multiple Countries & Prices** – Choose country, see price‑wise stock.\n\n"
-        "Use the buttons below to get started."
-    )
+    welcome_msg = ui_theme.welcome(ctx()['display_name'])
     buttons = [
         [Button.inline("🛒 Buy Account", b"buy", style="success"), Button.inline("💰 My Balance", b"balance", style="primary")],
         [Button.inline("💳 Deposit", b"deposit", style="primary"), Button.inline("📜 Order History", b"orders", style="primary")],
@@ -1040,7 +1035,7 @@ async def _build_main_menu(user_id):
             buttons.append([Button.url("📞 Support", support_link, style="primary")])
         except Exception as e:
             logging.warning("Skipping invalid Support URL %r: %s", support_link, e)
-    msg = f"🌟 **{ctx()['display_name']} — Main Menu**"
+    msg = ui_theme.main_menu(ctx()['display_name'])
     return msg, buttons
 
 async def send_main_menu(event):
@@ -1820,19 +1815,9 @@ async def callback_handler(event):
             cur_max = await get_referral_bonus_max()
             min_wd = await get_min_withdrawal()
 
-            text = (
-                "👥 **Referral Program**\n\n"
-                "🔗 **Your Referral Link:**\n"
-                f"`{ref_link}`\n\n"
-                f"💰 **Bonus:** {cur_percent}% of your referral's **first deposit**, "
-                f"up to ₹{cur_max} max\n\n"
-                "📊 **Your Stats:**\n"
-                f"• Total Invited: **{invited_count}** users\n"
-                f"• Bonus Paid: **{paid_count}** users\n"
-                f"• Total Earned: **₹{total_earned}**\n\n"
-                f"💸 **Withdrawable Balance:** ₹{withdrawable}\n"
-                f"📏 **Minimum Withdrawal:** ₹{min_wd}\n\n"
-                "Share your link and start earning!"
+            text = ui_theme.referral(
+                ref_link, cur_percent, cur_max, invited_count, paid_count,
+                total_earned, withdrawable, min_wd,
             )
             buttons = [
                 [Button.inline("💸 Withdraw", b"withdraw", style="primary")],
@@ -1886,7 +1871,7 @@ async def callback_handler(event):
             buttons = [[Button.inline(c, f"country_{c}", style="primary")] for c in countries]
             buttons.append([Button.inline("🔙 Back", b"main", style="primary")])
             await event.edit(
-                "🛒 **Buy Account — Private Stock**\n\n🌍 Choose a country:",
+                ui_theme.buy_countries(),
                 buttons=buttons,
             )
             await event.answer()
@@ -1913,7 +1898,7 @@ async def callback_handler(event):
                 btns.append([Button.inline(f"₹{retail} ({count} available)", f"price_{country}_{price}", style="primary")])
             btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
             await event.edit(
-                f"🌍 Country: {country}\n📦 Total Stock: {total_count}\n💵 Select a price:",
+                ui_theme.country_prices(country, total_count),
                 buttons=btns
             )
             await event.answer()
@@ -1930,15 +1915,7 @@ async def callback_handler(event):
                 "action": "awaiting_confirmation", "country": country,
                 "price": price, "retail_price": retail_price
             }
-            confirm_text = (
-                "👋 Dear customer, after you agree to the terms and click the confirm button, "
-                "the number will be reserved for you.\n\n"
-                "💰 The amount will only be deducted from your account when you successfully receive the login codes.\n\n"
-                "⚠️ Please note that cancellation is not available in this server because OTP Delivery is guaranteed!\n\n"
-                f"🌏 Country: {country} 🇮🇳\n"
-                f"💰 Price: ₹{retail_price}\n"
-                f"📦 Stock: {stock}"
-            )
+            confirm_text = ui_theme.confirm_purchase(country, retail_price, stock)
             buttons = [
                 [Button.inline("✅ Confirm Purchase", b"confirm_purchase", style="success")],
                 [Button.inline("❌ Cancel", b"cancel_purchase", style="danger")]
@@ -2038,13 +2015,7 @@ async def callback_handler(event):
                 "created_at": now_ist()
             })
 
-            success_text = f"✅ **Purchase successful!**\n📱 Your number: `{phone}`\n"
-            if twofa_password:
-                success_text += f"🔒 **2FA Password:** `{twofa_password}`\n\n"
-            success_text += (
-                "Now login to Telegram with this number. OTP will appear here automatically.\n"
-                "If you need a new OTP later, click below."
-            )
+            success_text = ui_theme.purchase_success(phone, twofa_password)
             await event.edit(
                 success_text,
                 buttons=[
@@ -2126,7 +2097,7 @@ async def callback_handler(event):
                     btns.append([Button.inline(f"₹{price_val} ({count} available)", f"price_{country}_{price_val}", style="primary")])
                 btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
                 await event.edit(
-                    f"🌍 Country: {country}\n📦 Total Stock: {total_count}\n💵 Select a price:",
+                    ui_theme.country_prices(country, total_count),
                     buttons=btns
                 )
             else:
@@ -2235,7 +2206,7 @@ async def callback_handler(event):
         if data == "balance":
             user = await users_col.find_one({"user_id": user_id})
             bal = user["balance"] if user else 0
-            await event.edit(f"💰 Your balance: ₹{bal}", buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
+            await event.edit(ui_theme.balance(bal), buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
             await event.answer()
             return
 
@@ -2247,11 +2218,7 @@ async def callback_handler(event):
             if pending_dep:
                 date_str = pending_dep["created_at"].strftime('%d/%m/%Y %H:%M')
                 await event.edit(
-                    f"⏳ **You already have a pending deposit**\n\n"
-                    f"💰 Amount: ₹{pending_dep['amount']}\n"
-                    f"🔑 Txn ID: `{pending_dep.get('txn_id', 'N/A')}`\n"
-                    f"🕐 Submitted: {date_str}\n\n"
-                    "Please wait for admin approval or cancel it first.",
+                    ui_theme.pending_deposit(pending_dep['amount'], pending_dep.get('txn_id', 'N/A'), date_str),
                     buttons=[
                         [Button.inline("❌ Cancel This Deposit", f"cancel_my_deposit_{pending_dep['_id']}".encode(), style="danger")],
                         [Button.inline("🔙 Back", b"main", style="primary")],
@@ -2346,17 +2313,14 @@ async def callback_handler(event):
                 })
             combined.sort(key=lambda x: x["date"], reverse=True)
             combined = combined[:20]
-            if not combined:
-                txt = "📜 No transactions yet."
-            else:
-                lines = []
-                for item in combined:
-                    date_str = item["date"].strftime('%d/%m/%Y')
-                    if item["type"] == "Purchase":
-                        lines.append(f"🛒 {item['phone']} ({item['country']}) - ₹{item['amount']} - {date_str}")
-                    else:
-                        lines.append(f"💰 Deposit +₹{item['amount']} - {date_str}")
-                txt = "📜 **Transaction History:**\n" + "\n".join(lines)
+            lines = []
+            for item in combined:
+                date_str = item["date"].strftime('%d/%m/%Y')
+                if item["type"] == "Purchase":
+                    lines.append(ui_theme.history_purchase(item['phone'], item['country'], item['amount'], date_str))
+                else:
+                    lines.append(ui_theme.history_deposit(item['amount'], date_str))
+            txt = ui_theme.history(lines)
             await event.edit(txt, buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
             await event.answer()
             return

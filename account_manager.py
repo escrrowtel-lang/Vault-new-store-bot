@@ -1,5 +1,6 @@
 import re
 import logging
+import ui_theme
 from datetime import timezone, timedelta
 from telethon import TelegramClient, events, Button, functions
 from telethon.sessions import StringSession
@@ -229,15 +230,9 @@ class AccountManager:
                     otp_ist = otp_dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
                     otp_received_at = otp_ist.strftime("%d/%m/%Y %I:%M:%S %p")
 
-                    msg = (
-                        f"📞 **Phone Number:** `{phone}`\n"
-                        f"📩 **OTP:** `{otp}`\n"
-                        f"🗓️ **Received:** `{otp_received_at} IST`"
+                    msg = ui_theme.otp_message(
+                        phone, otp, otp_received_at, buyer_doc.get("twofa_password")
                     )
-                    twofa_password = buyer_doc.get("twofa_password")
-                    if twofa_password:
-                        msg += f"\n🔐 **Password:** `{twofa_password}`"
-                    msg += "\n\n⚠️ Note: The Re‑Request button is active for 72 hours. After that, you'll need to request a new number."
 
                     # 🔥 Both buttons: Request New OTP & Logout from Bot
                     buttons = [[

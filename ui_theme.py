@@ -1,156 +1,187 @@
 """Premium message theme for the Vault OTP Shop Bot.
 
-Pure functions that return Telegram HTML strings (use parse_mode="html").
-Nothing here touches the database or Telegram, so each function can be
-dropped into existing handlers by replacing the plain-text message.
-
-Example (Telethon):
-    await event.respond(ui_theme.welcome(name, balance), parse_mode="html")
+Every function returns a Telethon-markdown string (the bot's default parse
+mode: **bold**, __italic__, `code`).  Nothing here touches the database or
+Telegram, so a message can be restyled without touching bot logic.
 """
 
 from __future__ import annotations
 
-from html import escape
-
 LINE = "━━━━━━━━━━━━━━━━━━━━"
-THIN = "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈"
-BRAND = "VAULT"
-
-
-def _e(value) -> str:
-    return escape(str(value), quote=False)
 
 
 def money(amount) -> str:
-    """Format a rupee amount: 1234.5 -> ₹1,234.50"""
+    """1234.5 -> ₹1,234.5 ; 50 -> ₹50 (keeps the bot's existing number style)."""
     try:
-        return f"₹{float(amount):,.2f}"
+        f = float(amount)
     except (TypeError, ValueError):
-        return f"₹{_e(amount)}"
+        return f"₹{amount}"
+    text = f"{f:,.2f}".rstrip("0").rstrip(".")
+    return f"₹{text}"
 
 
-def card(title: str, rows: list[tuple[str, object]] | None = None,
-         footer: str | None = None, icon: str = "💎") -> str:
-    """Generic premium card: title, divider, label/value rows, optional footer."""
-    parts = [f"{icon} <b>{_e(title)}</b>", f"<code>{LINE}</code>"]
+def card(title: str, rows=None, footer: str | None = None, icon: str = "💎") -> str:
+    """Title, divider, ▸ label · value rows, optional footer."""
+    out = [f"{icon} **{title}**", LINE]
     for label, value in rows or []:
-        parts.append(f"▸ <b>{_e(label)}</b> · {value}")
+        out.append(f"▸ **{label}** · {value}")
     if footer:
-        parts += [f"<code>{LINE}</code>", footer]
-    return "\n".join(parts)
+        out += [LINE, footer]
+    return "\n".join(out)
 
 
-def welcome(name: str, balance, bot_name: str = BRAND) -> str:
+# ---------- user screens ----------
+
+def welcome(display_name: str) -> str:
     return (
-        f"✨ <b>Welcome to {_e(bot_name)}</b> ✨\n"
-        f"<code>{LINE}</code>\n"
-        f"Hello, <b>{_e(name)}</b> 👋\n\n"
-        f"💼 <b>Wallet</b> · <code>{money(balance)}</code>\n"
-        f"<code>{LINE}</code>\n"
-        "⚡ Instant delivery   🛡️ Verified sessions   🔁 72h OTP re-request\n\n"
-        "<i>Choose an option below to get started.</i>"
+        f"✨ **Welcome to {display_name}** ✨\n"
+        f"{LINE}\n"
+        "🔐 **Premium Telegram Accounts**\n"
+        "     Login OTP & 2FA password, delivered instantly.\n\n"
+        "💳 **Easy UPI / QR Deposits**\n"
+        "     Send the payment screenshot, get approved fast.\n\n"
+        "🌍 **Multiple Countries & Prices**\n"
+        "     Pick your country and see live price-wise stock.\n"
+        f"{LINE}\n"
+        "__Tap a button below to get started.__"
     )
 
 
-def wallet(balance, total_spent=0, referrals=0) -> str:
+def main_menu(display_name: str) -> str:
+    return f"🌟 **{display_name}**\n{LINE}\n__Choose what you'd like to do.__"
+
+
+def join_required() -> str:
+    return (
+        "🔒 **Join Required**\n"
+        f"{LINE}\n"
+        "Please join the channels below to unlock the bot,\n"
+        "then tap **Check Again**."
+    )
+
+
+def buy_countries() -> str:
+    return (
+        "🛒 **Buy Account**\n"
+        f"{LINE}\n"
+        "🌍 Select a country to see price-wise stock:"
+    )
+
+
+def country_prices(country: str, total: int) -> str:
     return card(
-        "My Wallet",
-        [
-            ("Balance", f"<code>{money(balance)}</code>"),
-            ("Total spent", f"<code>{money(total_spent)}</code>"),
-            ("Referrals", f"<code>{_e(referrals)}</code>"),
-        ],
-        footer="<i>Top up anytime via UPI.</i>",
-        icon="💼",
+        "Choose Your Price",
+        [("Country", country), ("Total stock", f"`{total}`")],
+        footer="💵 Select a price below:",
+        icon="🌍",
     )
 
 
-def country_item(flag: str, country: str, price, stock: int) -> str:
-    status = "🟢 In stock" if stock > 0 else "🔴 Sold out"
-    return f"{flag} <b>{_e(country)}</b> · {money(price)} · {status} ({_e(stock)})"
+def confirm_purchase(country: str, price, stock: int) -> str:
+    return (
+        "🧾 **Confirm Your Order**\n"
+        f"{LINE}\n"
+        f"▸ **Country** · {country}\n"
+        f"▸ **Price** · {money(price)}\n"
+        f"▸ **In stock** · `{stock}`\n"
+        f"{LINE}\n"
+        "✔️ Once you confirm, the number is **reserved** for you.\n"
+        "💰 The amount is deducted only when you **successfully receive the login code**.\n"
+        "⚠️ Cancellation is not available on this server because OTP delivery is guaranteed."
+    )
 
 
-def purchase_success(number: str, country: str, price, balance_left) -> str:
+def purchase_success(phone: str, twofa_password: str | None = None) -> str:
+    rows = [("Number", f"`{phone}`")]
+    if twofa_password:
+        rows.append(("2FA Password", f"`{twofa_password}`"))
     return card(
         "Purchase Successful",
-        [
-            ("Country", _e(country)),
-            ("Number", f"<code>{_e(number)}</code>"),
-            ("Paid", money(price)),
-            ("Balance left", money(balance_left)),
-        ],
-        footer="📩 Request the login code in Telegram, then press <b>Get OTP</b>.",
+        rows,
+        footer=(
+            "📲 Log in to Telegram with this number.\n"
+            "The OTP will appear here automatically.\n"
+            "__Need a fresh code later? Tap the button below.__"
+        ),
         icon="✅",
     )
 
 
-def otp_delivered(number: str, otp: str, received_at: str) -> str:
-    """received_at: already formatted, e.g. '20 Dec 2026, 09:41 PM IST'."""
+def balance(amount) -> str:
     return card(
-        "OTP Received",
-        [
-            ("Number", f"<code>{_e(number)}</code>"),
-            ("Code", f"<code>{_e(otp)}</code>"),
-            ("Arrived", _e(received_at)),
-        ],
-        footer="🔒 <i>Never share this code with anyone.</i>",
+        "My Wallet",
+        [("Balance", f"`{money(amount)}`")],
+        footer="__Top up anytime with UPI / QR.__",
+        icon="💼",
+    )
+
+
+def history(lines: list[str]) -> str:
+    if not lines:
+        return f"📜 **Transaction History**\n{LINE}\n__No transactions yet.__"
+    return f"📜 **Transaction History**\n{LINE}\n" + "\n".join(lines)
+
+
+def history_purchase(phone, country, amount, date_str) -> str:
+    return f"🛒 `{phone}` · {country} · **{money(amount)}** · {date_str}"
+
+
+def history_deposit(amount, date_str) -> str:
+    return f"💰 Deposit · **+{money(amount)}** · {date_str}"
+
+
+def referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_wd) -> str:
+    return (
+        "👥 **Referral Program**\n"
+        f"{LINE}\n"
+        "🔗 **Your referral link**\n"
+        f"`{link}`\n\n"
+        f"🎁 **Bonus** · {percent}% of your referral's **first deposit** (up to {money(max_bonus)})\n"
+        f"{LINE}\n"
+        "📊 **Your stats**\n"
+        f"▸ Invited · **{invited}**\n"
+        f"▸ Bonus paid · **{paid}**\n"
+        f"▸ Total earned · **{money(earned)}**\n"
+        f"{LINE}\n"
+        f"💸 **Withdrawable** · {money(withdrawable)}\n"
+        f"📏 **Minimum withdrawal** · {money(min_wd)}\n\n"
+        "__Share your link and start earning!__"
+    )
+
+
+def pending_deposit(amount, txn_id, submitted) -> str:
+    return card(
+        "Deposit Pending",
+        [("Amount", money(amount)), ("Txn ID", f"`{txn_id}`"), ("Submitted", submitted)],
+        footer="__Please wait for admin approval, or cancel it first.__",
+        icon="⏳",
+    )
+
+
+def otp_message(phone: str, otp: str, received_at: str, twofa_password: str | None = None) -> str:
+    rows = [
+        ("Phone", f"`{phone}`"),
+        ("OTP", f"`{otp}`"),
+        ("Received", f"`{received_at} IST`"),
+    ]
+    if twofa_password:
+        rows.append(("Password", f"`{twofa_password}`"))
+    return card(
+        "Login Code",
+        rows,
+        footer=(
+            "🔒 __Never share this code with anyone.__\n"
+            "⏱️ __Re-Request stays active for 72 hours.__"
+        ),
         icon="🔑",
     )
 
 
-def deposit_instructions(amount, upi_id: str, payee: str) -> str:
-    return card(
-        "Add Funds · UPI",
-        [
-            ("Amount", f"<code>{money(amount)}</code>"),
-            ("UPI ID", f"<code>{_e(upi_id)}</code>"),
-            ("Payee", _e(payee)),
-        ],
-        footer="📸 After paying, send <b>one</b> payment screenshot here.",
-        icon="💳",
-    )
-
-
-def deposit_approved(amount, balance) -> str:
-    return card(
-        "Deposit Approved",
-        [("Credited", money(amount)), ("New balance", money(balance))],
-        icon="🎉",
-    )
-
-
-def inactive_alert(number: str, tg_name: str | None = None, reason: str = "Session inactive") -> str:
-    rows = [("Number", f"<code>{_e(number)}</code>")]
-    if tg_name:
-        rows.append(("Profile", _e(tg_name)))
-    rows.append(("Reason", _e(reason)))
-    return card(
-        "Stock Alert",
-        rows,
-        footer="Choose an action: <b>Replace Session</b> or <b>Remove From Stock</b>.",
-        icon="🚨",
-    )
-
-
-def admin_stats(users: int, available: int, sold: int, revenue) -> str:
-    return card(
-        "Admin Dashboard",
-        [
-            ("Users", f"<code>{_e(users)}</code>"),
-            ("Available", f"<code>{_e(available)}</code>"),
-            ("Sold", f"<code>{_e(sold)}</code>"),
-            ("Revenue", f"<code>{money(revenue)}</code>"),
-        ],
-        icon="🛡️",
-    )
-
-
 if __name__ == "__main__":
-    # Quick visual check:  python ui_theme.py
-    print(welcome("Rahul", 250))
+    print(welcome("OTP Shop Bot"))
     print()
-    print(purchase_success("+91 98765 43210", "India", 50, 200))
+    print(confirm_purchase("India", 55, 12))
     print()
-    print(otp_delivered("+91 98765 43210", "48213", "20 Dec 2026, 09:41 PM IST"))
+    print(purchase_success("+911234567890", "pass123"))
     print()
-    print(inactive_alert("+91 98765 43210", "Rahul S."))
+    print(otp_message("+911234567890", "48213", "20/12/2026 09:41:07 PM"))
