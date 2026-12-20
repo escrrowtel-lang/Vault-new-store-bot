@@ -4,3 +4,4 @@ pymongo>=4.9,<5
 python-dotenv>=1.0,<2
 Telethon>=1.36,<2
 qrcode[pil]>=7.4,<9
+cryptography>=42

@@ -1,74 +1,125 @@
-# Vault / OTP Shop Bot (Server 1)
+<div align="center">
 
-Telegram OTP number shop bot with balance, deposits (UPI), referrals, admin panel, and automatic session health checks.
+# 🔐 Vault · OTP Shop Bot
 
-## Features
+**A fast, reliable Telegram storefront for OTP numbers — with wallet, UPI deposits, referrals and a full admin panel.**
 
-- Buy OTP numbers by country (Server 1 stock)
-- Auto OTP delivery + re-request (72h window)
-- Session health check before sale + post-purchase warranty replacement
-- Inactive stock admin actions: **Replace Session** / **Remove From Stock**
-- UPI deposits, withdrawals, referral bonus
-- Force-join channels, support link, dynamic admins
-- MongoDB storage
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Telethon](https://img.shields.io/badge/Telethon-1.36-2CA5E0?logo=telegram&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-Motor-47A248?logo=mongodb&logoColor=white)
+![Status](https://img.shields.io/badge/status-active-success)
 
-## Requirements
+</div>
 
-- Python 3.10+
-- MongoDB (local or Atlas)
-- Telegram API ID / HASH + Bot Token
+---
 
-## Quick setup
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🌍 **Country-wise stock** | Buyers browse and buy numbers by country (Server 1 stock). |
+| ⚡ **Instant OTP delivery** | OTPs are forwarded automatically, with the exact Telegram arrival time (IST). Re-request window: 72 h. |
+| 🩺 **Session health checks** | Every session is verified before sale; post-purchase warranty replacement is built in. |
+| 💳 **Wallet & UPI deposits** | Balance, UPI deposits with proof, withdrawals. |
+| 🎁 **Referrals** | Configurable bonus percentage and cap. |
+| 🛡️ **Admin panel** | Dynamic admins, force-join channels, support link, logs channel, live settings. |
+| 🔧 **Inactive-stock tools** | One-tap **Replace Session** or **Remove From Stock** when a session goes inactive. |
+
+---
+
+## 🚀 Quick start
 
 ```bash
-# 1. Clone
 git clone https://github.com/escrrowtel-lang/Vault-new-store-bot.git
 cd Vault-new-store-bot
 
-# 2. Virtualenv
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Config
-cp env.example .env
-nano .env   # fill API_ID, API_HASH, BOT_TOKEN, MONGO_URL, ADMIN_IDS
-
-# 4. Run
+cp env.example .env      # then fill in the values below
 python bot.py
 ```
 
-## Required `.env` keys
+**Requirements:** Python 3.10+, MongoDB (local or Atlas), Telegram `API_ID` / `API_HASH`, and a bot token from [@BotFather](https://t.me/BotFather).
+
+---
+
+## ⚙️ Configuration
+
+### Required
 
 | Key | Description |
 |-----|-------------|
-| `API_ID` | From my.telegram.org |
-| `API_HASH` | From my.telegram.org |
+| `API_ID` | From [my.telegram.org](https://my.telegram.org) |
+| `API_HASH` | From [my.telegram.org](https://my.telegram.org) |
 | `BOT_TOKEN` | From @BotFather |
-| `MONGO_URL` | e.g. `mongodb://localhost:27017` or Atlas URI |
+| `MONGO_URL` | `mongodb://localhost:27017` or an Atlas URI |
 | `ADMIN_IDS` | Comma-separated Telegram user IDs |
-| `MONGO_DB_NAME` | Optional, default `otp_bot_sale` |
+| `SESSION_ENC_KEY` | Encryption key for the database. Generate with `python secure_store.py genkey` |
 
-Optional: `UPI_ID`, `PAYEE_NAME`, `SUPPORT_LINK`, `FORCE_JOIN_CHAT_IDS`, `LOGS_CHANNEL_ID`, prices, referral settings.
+### Optional
 
-Most runtime settings can also be changed from **Admin Panel → Bot Settings**.
+`MONGO_DB_NAME` (default `otp_bot_sale`), `BOT_DISPLAY_NAME`, `DEFAULT_PRICE`, `MIN_DEPOSIT`, `UPI_ID`, `PAYEE_NAME`, `SUPPORT_LINK`, `FORCE_JOIN_CHAT_IDS`, `LOGS_CHANNEL_ID`, `REFERRAL_BONUS_PERCENT`, `REFERRAL_BONUS_MAX`.
 
-## VPS (Ubuntu) production tips
+> Most settings can also be changed at runtime from **Admin Panel → Bot Settings**.
 
-Use `screen` / `tmux` or a systemd service so the bot survives disconnects.
+---
 
-**Never commit your real `.env` file.**
+## 🖥️ Production (Ubuntu VPS)
 
-## Files
+Run the bot under **systemd** (or `tmux` / `screen`) so it survives disconnects:
 
-- `bot.py` — main bot
-- `account_manager.py` — Telethon session monitoring & OTP forwarding
-- `requirements.txt` — dependencies
-- `env.example` — config template
+```ini
+# /etc/systemd/system/vault-bot.service
+[Unit]
+Description=Vault OTP Shop Bot
+After=network-online.target
 
-## Notes (this build)
+[Service]
+WorkingDirectory=/opt/Vault-new-store-bot
+ExecStart=/opt/Vault-new-store-bot/venv/bin/python bot.py
+Restart=always
+RestartSec=5
 
-- Inactive stock → admin buttons for replace session / remove
-- Sold invalid sessions are not re-notified on every restart
-- OTP messages show exact Telegram arrival time (IST)
-- Support URL validation to avoid ButtonUrlInvalidError
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl enable --now vault-bot
+journalctl -u vault-bot -f
+```
+
+---
+
+## 🔒 Security
+
+- **Never commit `.env`** or any `*.session` file (both are already in `.gitignore`).
+- **Database encryption:** `session_string` and `twofa_password` are encrypted (Fernet / AES-128-CBC + HMAC) before they reach MongoDB, using `SESSION_ENC_KEY`. Existing plaintext records are encrypted automatically on the first start (take a `mongodump` backup first). Back up the key offline: if it is lost, the stored sessions cannot be recovered. For rotation use `SESSION_ENC_KEY=<new>,<old>`.
+- A Telethon `StringSession` gives full access to its account. Keep MongoDB private (bind to localhost or use Atlas IP allow-listing) and use a strong database password.
+- If a token or session leaks, revoke it immediately (BotFather `/revoke`, or terminate the session from Telegram).
+
+---
+
+## 📁 Project layout
+
+```
+bot.py              main bot (handlers, admin panel, payments)
+account_manager.py  Telethon session monitoring & OTP forwarding
+secure_store.py     encryption of sessions / 2FA passwords in MongoDB
+ui_theme.py         premium message templates (HTML)
+requirements.txt    dependencies
+env.example         configuration template
+```
+
+---
+
+## 📜 Changelog (this build)
+
+- **Inactive stock actions** — admins get *Replace Session* / *Remove From Stock*. Replacement validates the new StringSession, updates the same stock record, marks it available and clears old inactive/sold OTP state; an invalid session stays inactive. Removal deletes the record and disconnects its client.
+- **Telegram profile name in stock** — `tg_name`, `tg_user_id`, `tg_username` are saved (also for bulk-added sessions), shown in the admin stock list, and backfilled automatically for older records.
+- **Exact OTP timestamp** — buyer and admin OTP messages show the Telegram arrival time in IST (`last_otp_received_at`).
+- **Sold-status redeploy fix** — invalid session + `available` → `inactive`; invalid session + `sold` → stays `sold`.
+- **No repeat alerts for dead sold sessions** — the dead session string is removed and `monitor_disabled=true` is stored, so it is not re-checked on every restart.
+- **ButtonUrlInvalidError fix** — invalid legacy Support URLs are ignored; `@username` and `t.me/username` are normalised to `https://t.me/username`; malformed URLs are rejected in Admin Settings.
+- Earlier OTP-only, centralised settings and single-proof deposit fixes are retained.
