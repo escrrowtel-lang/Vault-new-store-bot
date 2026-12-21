@@ -149,6 +149,29 @@ def referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_
     )
 
 
+def deposit_prompt(min_deposit) -> str:
+    return (
+        "💳 **Add Funds**\n"
+        f"{LINE}\n"
+        "💵 Send the amount you want to add.\n"
+        f"▸ **Minimum** · ₹{min_deposit}"
+    )
+
+
+def instant_upi_pay(amount, upi_id, minutes) -> str:
+    return (
+        "⚡ **Instant UPI**\n"
+        f"{LINE}\n"
+        f"▸ **Pay exactly** · ₹{amount}\n"
+        f"▸ **UPI ID** · `{upi_id}`\n"
+        f"▸ **Time limit** · {minutes} minutes\n"
+        f"{LINE}\n"
+        "1️⃣ Pay the exact amount in any UPI app.\n"
+        "2️⃣ Tap **I've paid** and send your UTR.\n"
+        "✅ Your balance is added automatically once the payment is verified."
+    )
+
+
 def pending_deposit(amount, txn_id, submitted) -> str:
     return card(
         "Deposit Pending",

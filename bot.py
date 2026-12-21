@@ -33,6 +33,9 @@ from bson import ObjectId
 from account_manager import AccountManager
 import secure_store
 import ui_theme
+import menu_config
+import menu_admin
+import upi_mail
 
 # ---------- .env LOAD ----------
 load_dotenv()
@@ -148,6 +151,7 @@ class SimpleCollection:
 _raw_accounts_col = db['accounts']
 # Sessions + 2FA passwords are encrypted at rest (see secure_store.py).
 accounts_col = secure_store.EncryptedCollection(_raw_accounts_col)
+menu_config.init(db)
 users_col = SimpleCollection(db['users'])
 orders_col = SimpleCollection(db['orders'])
 deposits_col = SimpleCollection(db['deposits'])
@@ -984,7 +988,7 @@ async def send_join_message(event):
     if not buttons:
         return
     buttons.append([Button.inline("✅ Check Again", b"check_join", style="success")])
-    msg = ui_theme.join_required()
+    msg = await menu_config.render("join_required")
     if is_callback:
         await event.edit(msg, buttons=buttons)
     else:
@@ -992,24 +996,12 @@ async def send_join_message(event):
 
 # ---------- WELCOME / MAIN MENU ----------
 async def show_welcome_menu(event, user_id):
-    welcome_msg = ui_theme.welcome(ctx()['display_name'])
-    buttons = [
-        [Button.inline("🛒 Buy Account", b"buy", style="success"), Button.inline("💰 My Balance", b"balance", style="primary")],
-        [Button.inline("💳 Deposit", b"deposit", style="primary"), Button.inline("📜 Order History", b"orders", style="primary")],
-    ]
-    row3 = []
-    if await is_referral_enabled():
-        row3.append(Button.inline("👥 Referral Program", b"referral_info", style="primary"))
-    if await is_admin(user_id):
-        row3.append(Button.inline("⚙️ Admin Panel", b"admin", style="primary"))
-    if row3:
-        buttons.append(row3)
-    support_link = await get_support_link()
-    if support_link:
-        try:
-            buttons.append([Button.url("📞 Support", support_link, style="primary")])
-        except Exception as e:
-            logging.warning("Skipping invalid Support URL %r: %s", support_link, e)
+    welcome_msg = await menu_config.render("welcome", display_name=ctx()['display_name'])
+    buttons = await menu_config.build_main_buttons(
+        is_admin=await is_admin(user_id),
+        referral_on=await is_referral_enabled(),
+        support_link=await get_support_link(),
+    )
 
     if isinstance(event, events.CallbackQuery.Event):
         await event.edit(welcome_msg, buttons=buttons)
@@ -1018,24 +1010,12 @@ async def show_welcome_menu(event, user_id):
 
 # ---------- MAIN MENU ----------
 async def _build_main_menu(user_id):
-    buttons = [
-        [Button.inline("🛒 Buy Account", b"buy", style="success"), Button.inline("💰 My Balance", b"balance", style="primary")],
-        [Button.inline("💳 Deposit", b"deposit", style="primary"), Button.inline("📜 Order History", b"orders", style="primary")],
-    ]
-    row3 = []
-    if await is_referral_enabled():
-        row3.append(Button.inline("👥 Referral Program", b"referral_info", style="primary"))
-    if await is_admin(user_id):
-        row3.append(Button.inline("⚙️ Admin Panel", b"admin", style="primary"))
-    if row3:
-        buttons.append(row3)
-    support_link = await get_support_link()
-    if support_link:
-        try:
-            buttons.append([Button.url("📞 Support", support_link, style="primary")])
-        except Exception as e:
-            logging.warning("Skipping invalid Support URL %r: %s", support_link, e)
-    msg = ui_theme.main_menu(ctx()['display_name'])
+    buttons = await menu_config.build_main_buttons(
+        is_admin=await is_admin(user_id),
+        referral_on=await is_referral_enabled(),
+        support_link=await get_support_link(),
+    )
+    msg = await menu_config.render("main_menu", display_name=ctx()['display_name'])
     return msg, buttons
 
 async def send_main_menu(event):
@@ -1565,6 +1545,29 @@ async def callback_handler(event):
             await send_join_message(event)
             return
 
+        # ---------- ADMIN: Messages & Buttons editor ----------
+        if data.startswith("mc:"):
+            if not await is_admin(user_id):
+                await event.answer("❌ Unauthorized", alert=True)
+                return
+            await menu_admin.handle_callback(event, data, user_id, user_states)
+            return
+
+        # ---------- INSTANT UPI (email verified) ----------
+        if data.startswith("upim_"):
+            await upi_mail.handle_callback(event, data, user_id, user_states, is_admin, start_manual_deposit)
+            return
+
+        # ---------- CUSTOM MENU BUTTONS ----------
+        if data.startswith("cbtn_"):
+            text = await menu_config.custom_text(data[len("cbtn_"):])
+            if text is None:
+                await event.answer("This button is no longer available.", alert=True)
+                return
+            await event.edit(text or "…", buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
+            await event.answer()
+            return
+
         # Clear states for menu switches
         if data in ("main", "buy", "balance", "deposit", "orders", "admin",
                     "admin_add_otp", "admin_add_sess", "admin_add_stock",
@@ -1871,7 +1874,7 @@ async def callback_handler(event):
             buttons = [[Button.inline(c, f"country_{c}", style="primary")] for c in countries]
             buttons.append([Button.inline("🔙 Back", b"main", style="primary")])
             await event.edit(
-                ui_theme.buy_countries(),
+                await menu_config.render("buy_countries"),
                 buttons=buttons,
             )
             await event.answer()
@@ -2206,7 +2209,7 @@ async def callback_handler(event):
         if data == "balance":
             user = await users_col.find_one({"user_id": user_id})
             bal = user["balance"] if user else 0
-            await event.edit(ui_theme.balance(bal), buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
+            await event.edit(await menu_config.render("balance", balance=f"{bal:g}" if isinstance(bal,(int,float)) else bal), buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
             await event.answer()
             return
 
@@ -2236,7 +2239,7 @@ async def callback_handler(event):
 
             user_states[user_id] = {"action": "deposit", "step": "amount"}
             await event.edit(
-                f"💵 Enter amount (min ₹{MIN_DEPOSIT}):",
+                await menu_config.render("deposit_prompt", min_deposit=f"{MIN_DEPOSIT:g}"),
                 buttons=[[Button.inline("🔙 Cancel", b"main", style="danger")]],
             )
             await event.answer()
@@ -2340,6 +2343,7 @@ async def callback_handler(event):
                 [Button.inline("📦 Accounts & Stock", b"admin_cat_accounts", style="primary")],
                 [Button.inline("💰 Finance & Transactions", b"admin_cat_finance", style="primary")],
                 [Button.inline("⚙️ Bot Settings", b"admin_cat_settings", style="primary")],
+                [Button.inline("📝 Messages & Buttons", b"mc:home", style="primary")],
             ]
             btns.append([Button.inline("🔙 Back", b"main", style="primary")])
             await event.edit("⚙️ **Admin Panel**\n\nChoose a category:", buttons=btns)
@@ -2386,6 +2390,7 @@ async def callback_handler(event):
                 [Button.inline("💰 Add Balance", b"admin_addbal", style="success")],
                 [Button.inline("💲 Set Price", b"admin_setprice", style="primary")],
                 [Button.inline("🏦 Set UPI ID", b"admin_set_upi", style="primary")],
+                [Button.inline("⚡ Instant UPI (Email)", b"upim_admin", style="success")],
                 [Button.inline("🕒 Pending Deposits", b"admin_deposits", style="primary")],
                 [Button.inline("📜 Transaction History", b"admin_transactions", style="primary")],
                 [Button.inline("📜 Withdrawal History", b"admin_withdrawals", style="primary")],
@@ -3703,6 +3708,10 @@ async def process_deposit_step(event):
             return
 
         state["amount"] = amount
+        if await upi_mail.is_on():
+            state["step"] = "upim_choice"
+            await upi_mail.start_flow(event, user_id, amount)
+            return
         await start_manual_deposit(event, user_id, amount)
         return
 
@@ -3897,6 +3906,11 @@ async def handle_message(event):
             user_states.pop(user_id, None)
     elif action == "deposit":
         await process_deposit_step(event)
+    elif action == "upim_txn":
+        await upi_mail.handle_txn_text(event, user_states)
+    elif action and action.startswith("mc_"):
+        if await is_admin(user_id):
+            await menu_admin.handle_text(event, state, user_states)
     elif action == "withdraw":
         step = state.get("step")
         if step == "amount":
@@ -4624,6 +4638,23 @@ async def main():
     await ensure_database_schema()
     await secure_store.migrate_plaintext(_raw_accounts_col)
     await load_runtime_settings()
+    await menu_config.ensure_defaults()
+
+    async def _notify_admins(text):
+        for admin in await get_all_admin_ids():
+            try:
+                await bot.send_message(admin, text)
+            except Exception:
+                pass
+
+    upi_mail.init(
+        payments_col=db["upi_mail_payments"], deposits_col=deposits_col._col, settings_col=settings_col._col,
+        now=now_ist, get_upi_id=get_upi_id,
+        credit=lambda dep, label: finalize_deposit_credit(dep, approver_label=label),
+        notify_admins=_notify_admins, render=menu_config.render, min_deposit=lambda: MIN_DEPOSIT,
+    )
+    await upi_mail.ensure_indexes()
+    asyncio.create_task(upi_mail.poller())
 
     global acc_mgr
     acc_mgr = AccountManager(

@@ -22,6 +22,8 @@
 | 🩺 **Session health checks** | Every session is verified before sale; post-purchase warranty replacement is built in. |
 | 💳 **Wallet & UPI deposits** | Balance, UPI deposits with proof, withdrawals. |
 | 🎁 **Referrals** | Configurable bonus percentage and cap. |
+| ⚡ **Instant UPI** | Gmail-verified UPI deposits: user pays the exact amount, sends the UTR, balance is added automatically (10 min window). |
+| 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
 | 🛡️ **Admin panel** | Dynamic admins, force-join channels, support link, logs channel, live settings. |
 | 🔧 **Inactive-stock tools** | One-tap **Replace Session** or **Remove From Stock** when a session goes inactive. |
 
@@ -56,6 +58,16 @@ python bot.py
 | `MONGO_URL` | `mongodb://localhost:27017` or an Atlas URI |
 | `ADMIN_IDS` | Comma-separated Telegram user IDs |
 | `SESSION_ENC_KEY` | Encryption key for the database. Generate with `python secure_store.py genkey` |
+
+### Instant UPI (optional)
+
+| Key | Description |
+|-----|-------------|
+| `UPI_MAIL_USER` | The Gmail that receives your UPI app's "payment received" mails |
+| `UPI_MAIL_APP_PASSWORD` | Gmail **App Password** (16 letters) from myaccount.google.com/apppasswords |
+| `UPI_MAIL_SENDER` | A word in the sender address of those mails (e.g. `famapp`) |
+
+Then switch it on in **Admin → Finance → ⚡ Instant UPI (Email)** (use *Test Gmail login* first). Only mails from the trusted sender that pass Gmail's DKIM check are accepted; each payment can credit one deposit only, and the payment must be made after the deposit was requested.
 
 ### Optional
 
@@ -107,6 +119,9 @@ journalctl -u vault-bot -f
 bot.py              main bot (handlers, admin panel, payments)
 account_manager.py  Telethon session monitoring & OTP forwarding
 secure_store.py     encryption of sessions / 2FA passwords in MongoDB
+upi_mail.py         Gmail-verified instant UPI deposits
+menu_config.py      editable buttons & message texts (MongoDB)
+menu_admin.py       admin UI for Messages & Buttons
 ui_theme.py         premium message templates (HTML)
 requirements.txt    dependencies
 env.example         configuration template
