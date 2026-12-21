@@ -25,7 +25,7 @@
 | ⚡ **Instant UPI** | Gmail-verified UPI deposits: user pays the exact amount, sends the UTR, balance is added automatically (10 min window). |
 | 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
 | ✨ **Premium emoji** | Map any normal emoji to a Telegram Premium emoji once; it is used everywhere in the bot (messages and button icons). Per-button premium icons too. |
-| 🎨 **Themes** | Pick the divider line and bullet style of every card from the admin panel. |
+| 🎨 **Themes** | New default **tree** layout (`╭─ ├ ╰─`) or the classic **lines** layout; pick divider and bullet too, all from the admin panel. |
 | 🛡️ **Admin panel** | Dynamic admins, force-join channels, support link, logs channel, live settings. |
 | 🔧 **Inactive-stock tools** | One-tap **Replace Session** or **Remove From Stock** when a session goes inactive. |
 
@@ -135,7 +135,7 @@ upi_mail.py         Gmail-verified instant UPI deposits
 menu_config.py      editable buttons & message texts (MongoDB)
 menu_admin.py       admin UI for Messages & Buttons
 premium_emoji.py    premium emoji mapping, button icons, divider/bullet theme
-ui_theme.py         premium message templates (HTML)
+ui_theme.py         premium message templates (tree / lines layouts)
 requirements.txt    dependencies
 env.example         configuration template
 ```

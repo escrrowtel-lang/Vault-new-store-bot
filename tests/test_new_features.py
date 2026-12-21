@@ -597,7 +597,7 @@ def test_pe_menu_button_icon():
 
 def test_theme_configure_changes_cards_and_defaults():
     try:
-        ui_theme.configure(divider="dots", bullet="✦")
+        ui_theme.configure(divider="dots", bullet="✦", style="lines")
         card = ui_theme.card("T", [("A", "b")], footer="f")
         assert ui_theme.DIVIDERS["dots"] in card and "✦ **A**" in card
         assert ui_theme.DIVIDERS["dots"] in mc.DEFAULT_TEMPLATES["welcome"]
@@ -605,7 +605,19 @@ def test_theme_configure_changes_cards_and_defaults():
         ui_theme.configure(divider="nope", bullet="nope")          # unknown names are ignored
         assert ui_theme.LINE == ui_theme.DIVIDERS["dots"]
     finally:
-        ui_theme.configure(divider="classic", bullet="▸")
+        ui_theme.configure(divider="classic", bullet="▸", style="tree")
+
+
+def test_tree_layout_default():
+    ui_theme.configure(style="tree")
+    out = ui_theme.card("T", [("A", "b")], footer="f1\nf2")
+    lines = out.split("\n")
+    assert lines[0] == "╭─ 💎 **T**" and "├ **A** · b" in lines
+    assert "╰─ f1" in lines and "    f2" in lines
+    assert ui_theme.STYLE == "tree"
+    ui_theme.configure(style="bogus")
+    assert ui_theme.STYLE == "tree"
+    assert "╭─" in ui_theme.welcome("X") and "{" not in ui_theme.otp_message("+1", "1", "t")
 
 
 if __name__ == "__main__":

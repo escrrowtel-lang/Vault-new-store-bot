@@ -3,6 +3,15 @@
 Every function returns a Telethon-markdown string (the bot's default parse
 mode: **bold**, __italic__, `code`).  Nothing here touches the database or
 Telegram, so a message can be restyled without touching bot logic.
+
+Two layouts (admin can switch in Premium Emoji & Theme):
+
+  tree  (default)                   lines
+  ╭─ 💎 **My Wallet**               💎 **My Wallet**
+  │                                 ━━━━━━━━━━━━━━━━━━━━
+  ├ **Balance** · `₹250`            ▸ **Balance** · `₹250`
+  │                                 ━━━━━━━━━━━━━━━━━━━━
+  ╰─ __Top up anytime.__            __Top up anytime.__
 """
 
 from __future__ import annotations
@@ -18,17 +27,21 @@ DIVIDERS = {
     "sparkle": "·:*¨¨*:·.·:*¨¨*:·.·:*",
 }
 BULLETS = ["▸", "✦", "➤", "❖", "◈", "✧", "•", "»"]
+STYLES = ("tree", "lines")
 LINE = DIVIDERS["classic"]
 BULLET = BULLETS[0]
+STYLE = "tree"
 
 
-def configure(divider: str | None = None, bullet: str | None = None) -> None:
-    """Change the divider line / bullet used by every card (names from DIVIDERS / BULLETS)."""
-    global LINE, BULLET
+def configure(divider: str | None = None, bullet: str | None = None, style: str | None = None) -> None:
+    """Change divider line / bullet / layout used by every card (unknown names are ignored)."""
+    global LINE, BULLET, STYLE
     if divider in DIVIDERS:
         LINE = DIVIDERS[divider]
     if bullet in BULLETS:
         BULLET = bullet
+    if style in STYLES:
+        STYLE = style
 
 
 def money(amount) -> str:
@@ -41,52 +54,96 @@ def money(amount) -> str:
     return f"₹{text}"
 
 
-def card(title: str, rows=None, footer: str | None = None, icon: str = "💎") -> str:
-    """Title, divider, bullet label · value rows, optional footer."""
-    out = [f"{icon} **{title}**", LINE]
-    for label, value in rows or []:
-        out.append(f"{BULLET} **{label}** · {value}")
-    if footer:
-        out += [LINE, footer]
+# ---------------------------------------------------------------------------
+# Layout engine.  Items:  ("row", label, value) | ("text", line) | ("gap",)
+# ---------------------------------------------------------------------------
+def _row(label, value):
+    return ("row", label, value)
+
+
+def _text(line):
+    return ("text", line)
+
+
+GAP = ("gap",)
+
+
+def render(title: str, items, footer: str | None = None, icon: str = "💎") -> str:
+    footer_lines = footer.split("\n") if footer else []
+    out = []
+    if STYLE == "tree":
+        out.append(f"╭─ {icon} **{title}**")
+        out.append("│")
+        for it in items:
+            if it[0] == "row":
+                out.append(f"├ **{it[1]}** · {it[2]}")
+            elif it[0] == "text":
+                out.append(f"│ {it[1]}" if it[1] else "│")
+            else:
+                out.append("│")
+        if footer_lines:
+            out.append("│")
+            out.append(f"╰─ {footer_lines[0]}")
+            out += [f"    {ln}" for ln in footer_lines[1:]]
+        else:
+            out.append("╰─────")
+    else:
+        out.append(f"{icon} **{title}**")
+        out.append(LINE)
+        for it in items:
+            if it[0] == "row":
+                out.append(f"{BULLET} **{it[1]}** · {it[2]}")
+            elif it[0] == "text":
+                out.append(it[1])
+            else:
+                out.append("")
+        if footer_lines:
+            out.append(LINE)
+            out += footer_lines
     return "\n".join(out)
 
 
-# ---------- user screens ----------
+def card(title: str, rows=None, footer: str | None = None, icon: str = "💎") -> str:
+    """Title, label · value rows and optional footer in the active layout."""
+    return render(title, [_row(label, value) for label, value in rows or []], footer, icon)
 
+
+# ---------------------------------------------------------------------------
+# user screens
+# ---------------------------------------------------------------------------
 def welcome(display_name: str) -> str:
-    return (
-        f"✨ **Welcome to {display_name}** ✨\n"
-        f"{LINE}\n"
-        "🔐 **Premium Telegram Accounts**\n"
-        "     Login OTP & 2FA password, delivered instantly.\n\n"
-        "💳 **Easy UPI / QR Deposits**\n"
-        "     Send the payment screenshot, get approved fast.\n\n"
-        "🌍 **Multiple Countries & Prices**\n"
-        "     Pick your country and see live price-wise stock.\n"
-        f"{LINE}\n"
-        "__Tap a button below to get started.__"
+    return render(
+        f"Welcome to {display_name}",
+        [
+            _text("🔐 **Premium Telegram Accounts**"),
+            _text("__Login OTP & 2FA password, delivered instantly.__"),
+            GAP,
+            _text("💳 **Easy UPI / QR Deposits**"),
+            _text("__Pay and your balance is added fast.__"),
+            GAP,
+            _text("🌍 **Multiple Countries & Prices**"),
+            _text("__Pick a country, see live price-wise stock.__"),
+        ],
+        footer="__Tap a button below to get started.__",
+        icon="✨",
     )
 
 
 def main_menu(display_name: str) -> str:
-    return f"🌟 **{display_name}**\n{LINE}\n__Choose what you'd like to do.__"
+    return render(display_name, [_text("__Choose what you'd like to do.__")], icon="🌟")
 
 
 def join_required() -> str:
-    return (
-        "🔒 **Join Required**\n"
-        f"{LINE}\n"
-        "Please join the channels below to unlock the bot,\n"
-        "then tap **Check Again**."
+    return render(
+        "Join Required",
+        [_text("Please join the channels below to unlock the bot.")],
+        footer="Then tap **Check Again**.",
+        icon="🔒",
     )
 
 
 def buy_countries() -> str:
-    return (
-        "🛒 **Buy Account**\n"
-        f"{LINE}\n"
-        "🌍 Select a country to see price-wise stock:"
-    )
+    return render("Buy Account", [_text("🌍 Select a country to see price-wise stock:")], icon="🛒")
 
 
 def country_prices(country: str, total: int) -> str:
@@ -99,16 +156,18 @@ def country_prices(country: str, total: int) -> str:
 
 
 def confirm_purchase(country: str, price, stock: int) -> str:
-    return (
-        "🧾 **Confirm Your Order**\n"
-        f"{LINE}\n"
-        f"{BULLET} **Country** · {country}\n"
-        f"{BULLET} **Price** · {money(price)}\n"
-        f"{BULLET} **In stock** · `{stock}`\n"
-        f"{LINE}\n"
-        "✔️ Once you confirm, the number is **reserved** for you.\n"
-        "💰 The amount is deducted only when you **successfully receive the login code**.\n"
-        "⚠️ Cancellation is not available on this server because OTP delivery is guaranteed."
+    return render(
+        "Confirm Your Order",
+        [
+            _row("Country", country),
+            _row("Price", money(price)),
+            _row("In stock", f"`{stock}`"),
+            GAP,
+            _text("✔️ Once you confirm, the number is **reserved** for you."),
+            _text("💰 Deducted only when you **receive the login code**."),
+            _text("⚠️ No cancellation: OTP delivery is guaranteed."),
+        ],
+        icon="🧾",
     )
 
 
@@ -139,8 +198,8 @@ def balance(amount) -> str:
 
 def history(lines: list[str]) -> str:
     if not lines:
-        return f"📜 **Transaction History**\n{LINE}\n__No transactions yet.__"
-    return f"📜 **Transaction History**\n{LINE}\n" + "\n".join(lines)
+        return render("Transaction History", [_text("__No transactions yet.__")], icon="📜")
+    return render("Transaction History", [_text(ln) for ln in lines], icon="📜")
 
 
 def history_purchase(phone, country, amount, date_str) -> str:
@@ -152,44 +211,47 @@ def history_deposit(amount, date_str) -> str:
 
 
 def referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_wd) -> str:
-    return (
-        "👥 **Referral Program**\n"
-        f"{LINE}\n"
-        "🔗 **Your referral link**\n"
-        f"`{link}`\n\n"
-        f"🎁 **Bonus** · {percent}% of your referral's **first deposit** (up to {money(max_bonus)})\n"
-        f"{LINE}\n"
-        "📊 **Your stats**\n"
-        f"{BULLET} Invited · **{invited}**\n"
-        f"{BULLET} Bonus paid · **{paid}**\n"
-        f"{BULLET} Total earned · **{money(earned)}**\n"
-        f"{LINE}\n"
-        f"💸 **Withdrawable** · {money(withdrawable)}\n"
-        f"📏 **Minimum withdrawal** · {money(min_wd)}\n\n"
-        "__Share your link and start earning!__"
+    return render(
+        "Referral Program",
+        [
+            _text("🔗 **Your referral link**"),
+            _text(f"`{link}`"),
+            GAP,
+            _text(f"🎁 **{percent}%** of your referral's **first deposit** (up to {money(max_bonus)})"),
+            GAP,
+            _row("Invited", f"**{invited}**"),
+            _row("Bonus paid", f"**{paid}**"),
+            _row("Total earned", f"**{money(earned)}**"),
+            GAP,
+            _row("Withdrawable", money(withdrawable)),
+            _row("Minimum withdrawal", money(min_wd)),
+        ],
+        footer="__Share your link and start earning!__",
+        icon="👥",
     )
 
 
 def deposit_prompt(min_deposit) -> str:
-    return (
-        "💳 **Add Funds**\n"
-        f"{LINE}\n"
-        "💵 Send the amount you want to add.\n"
-        f"{BULLET} **Minimum** · ₹{min_deposit}"
+    return render(
+        "Add Funds",
+        [_text("💵 Send the amount you want to add."), _row("Minimum", f"₹{min_deposit}")],
+        icon="💳",
     )
 
 
 def instant_upi_pay(amount, upi_id, minutes) -> str:
-    return (
-        "⚡ **Instant UPI**\n"
-        f"{LINE}\n"
-        f"{BULLET} **Pay exactly** · ₹{amount}\n"
-        f"{BULLET} **UPI ID** · `{upi_id}`\n"
-        f"{BULLET} **Time limit** · {minutes} minutes\n"
-        f"{LINE}\n"
-        "1️⃣ Pay the exact amount in any UPI app.\n"
-        "2️⃣ Tap **I've paid** and send your UTR.\n"
-        "✅ Your balance is added automatically once the payment is verified."
+    return render(
+        "Instant UPI",
+        [
+            _row("Pay exactly", f"₹{amount}"),
+            _row("UPI ID", f"`{upi_id}`"),
+            _row("Time limit", f"{minutes} minutes"),
+            GAP,
+            _text("1️⃣ Pay the exact amount in any UPI app."),
+            _text("2️⃣ Tap **I've paid** and send your UTR."),
+        ],
+        footer="✅ Your balance is added automatically once verified.",
+        icon="⚡",
     )
 
 
@@ -213,19 +275,18 @@ def otp_message(phone: str, otp: str, received_at: str, twofa_password: str | No
     return card(
         "Login Code",
         rows,
-        footer=(
-            "🔒 __Never share this code with anyone.__\n"
-            "⏱️ __Re-Request stays active for 72 hours.__"
-        ),
+        footer="🔒 __Never share this code with anyone.__\n⏱️ __Re-Request stays active for 72 hours.__",
         icon="🔑",
     )
 
 
 if __name__ == "__main__":
-    print(welcome("OTP Shop Bot"))
-    print()
-    print(confirm_purchase("India", 55, 12))
-    print()
-    print(purchase_success("+911234567890", "pass123"))
-    print()
-    print(otp_message("+911234567890", "48213", "20/12/2026 09:41:07 PM"))
+    for style in STYLES:
+        configure(style=style)
+        print(f"===== {style} =====")
+        print(welcome("OTP Shop Bot"))
+        print()
+        print(confirm_purchase("India", 55, 12))
+        print()
+        print(otp_message("+911234567890", "48213", "20/12/2026 09:41:07 PM"))
+        print()

@@ -99,7 +99,7 @@ async def load() -> None:
     _rebuild()
     theme = await _cols["settings"].find_one({"key": "ui_theme"})
     if theme:
-        ui_theme.configure(divider=theme.get("divider"), bullet=theme.get("bullet"))
+        ui_theme.configure(divider=theme.get("divider"), bullet=theme.get("bullet"), style=theme.get("style"))
 
 
 async def _save_enabled(on: bool) -> None:
@@ -321,7 +321,7 @@ async def _home(event):
     await _edit(event, "\n".join(lines), [
         [_b("🔴 Turn OFF" if on else "🟢 Turn ON", "pe:toggle", "danger" if on else "success")],
         [_b("➕ Add premium emoji", "pe:add", "success"), _b(f"📋 My emoji ({len(_state['map'])})", "pe:list")],
-        [_b("🎨 Theme (lines & bullets)", "pe:theme")],
+        [_b("🎨 Theme (layout, lines & bullets)", "pe:theme")],
         [_b("🔙 Back", "mc:home")],
     ])
 
@@ -339,15 +339,17 @@ async def _theme(event):
     drows = [[_b(("✅ " if k == cur_d else "") + k.title(), f"pe:dv:{k}") for k in list(ui_theme.DIVIDERS)[i:i + 3]]
              for i in range(0, len(ui_theme.DIVIDERS), 3)]
     brow = [_b(("✅" if s == ui_theme.BULLET else s), f"pe:bl:{i}") for i, s in enumerate(ui_theme.BULLETS)]
-    await _edit(event, f"🎨 **Theme**\n{ui_theme.LINE}\n{preview}\n{ui_theme.LINE}\n__Pick a divider and a bullet.__",
-                drows + [brow[:4], brow[4:]] + [[_b("🔙 Back", "pe:home")]])
+    srow = [_b(("✅ " if k == ui_theme.STYLE else "") + k.title(), f"pe:st:{k}") for k in ui_theme.STYLES]
+    await _edit(event, f"🎨 **Theme**\n{ui_theme.LINE}\n{preview}\n{ui_theme.LINE}\n"
+                       "__Pick a layout first; divider & bullet apply to the Lines layout.__",
+                [srow] + drows + [brow[:4], brow[4:]] + [[_b("🔙 Back", "pe:home")]])
 
 
-async def _save_theme(divider=None, bullet=None):
-    ui_theme.configure(divider=divider, bullet=bullet)
+async def _save_theme(divider=None, bullet=None, style=None):
+    ui_theme.configure(divider=divider, bullet=bullet, style=style)
     cur_d = next((k for k, v in ui_theme.DIVIDERS.items() if v == ui_theme.LINE), "classic")
     await _cols["settings"].update_one({"key": "ui_theme"},
-                                       {"$set": {"divider": cur_d, "bullet": ui_theme.BULLET}}, upsert=True)
+                                       {"$set": {"divider": cur_d, "bullet": ui_theme.BULLET, "style": ui_theme.STYLE}}, upsert=True)
 
 
 async def _send_test(event) -> str | None:
@@ -384,6 +386,10 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
     if act == "theme":
         await _theme(event)
         return await event.answer()
+    if act == "st" and arg in ui_theme.STYLES:
+        await _save_theme(style=arg)
+        await _theme(event)
+        return await event.answer("Saved")
     if act == "dv" and arg in ui_theme.DIVIDERS:
         await _save_theme(divider=arg)
         await _theme(event)
