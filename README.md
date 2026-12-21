@@ -22,8 +22,8 @@
 | 🩺 **Session health checks** | Every session is verified before sale; post-purchase warranty replacement is built in. |
 | 💳 **Wallet & UPI deposits** | Balance, UPI deposits with proof, withdrawals. |
 | 🎁 **Referrals** | Configurable bonus percentage and cap. |
-| 🪙 **Binance deposits** | USDT via Binance Pay Order ID or on-chain TXID, verified through the Binance API (read-only key), rate set by admin, 20 min window. |
-| ⚡ **Instant UPI** | Gmail-verified UPI deposits: user pays the exact amount, sends the UTR, balance is added automatically (10 min window). |
+| 🪙 **Binance deposits** | USDT: user sends the Order ID (or on-chain TXID), verified through the Binance API (read-only key), rate set by admin, 20 min window. |
+| ⚡ **Instant UPI** | Add Credit → choose UPI or Binance → amount. UPI shows a QR with the exact amount; the user sends the UTR (10–20 digits) and the Gmail-verified payment is credited automatically (10 min window). No manual screenshot flow. |
 | 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
 | ✨ **Premium emoji** | Map any normal emoji to a Telegram Premium emoji once; it is used everywhere in the bot (messages and button icons). Per-button premium icons too. |
 | 🎨 **Themes** | New default **tree** layout (`╭─ ├ ╰─`) or the classic **lines** layout; pick divider and bullet too, all from the admin panel. |

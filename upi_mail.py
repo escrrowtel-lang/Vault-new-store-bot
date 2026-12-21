@@ -107,7 +107,7 @@ def sender_ok(from_header: str, auth_results: str, keyword: str, require_dkim: b
 
 def valid_utr(raw: str) -> str | None:
     val = (raw or "").strip().upper()
-    return val if re.fullmatch(r"[A-Z0-9]{6,40}", val) else None
+    return val if re.fullmatch(r"[A-Z0-9]{10,40}", val) else None   # 10-digit, 12-digit UTR, 20-digit app ids...
 
 
 def amounts_equal(a, b) -> bool:
@@ -158,11 +158,13 @@ def configured() -> bool:
 _c: dict = {}
 
 
-def init(*, payments_col, deposits_col, settings_col, now, get_upi_id, credit, notify_admins, render, min_deposit):
+def init(*, payments_col, deposits_col, settings_col, now, get_upi_id, credit, notify_admins, render, min_deposit,
+         get_payee=None):
     """credit(deposit_doc, label) -> credits balance + referral + user message (bot.finalize_deposit_credit).
     notify_admins(text) -> awaitable.  render(key, **kw) -> awaitable str.  min_deposit() -> float."""
     _c.update(payments=payments_col, deposits=deposits_col, settings=settings_col, now=now,
-              get_upi_id=get_upi_id, credit=credit, notify=notify_admins, render=render, min_deposit=min_deposit)
+              get_upi_id=get_upi_id, credit=credit, notify=notify_admins, render=render, min_deposit=min_deposit,
+              get_payee=get_payee)
 
 
 async def ensure_indexes() -> None:
@@ -251,7 +253,7 @@ async def submit_txn(user_id: int, dep_id: str, raw: str) -> str:
     """User sent a UTR / txn id. Verify it against the payment e-mails. Returns the reply text."""
     val = valid_utr(raw)
     if not val:
-        return "❌ Send the UTR (12 digits) or transaction ID exactly as your UPI app shows it."
+        return "❌ Send the UTR / transaction ID exactly as your UPI app shows it (10 to 20 digits)."
     try:
         oid = ObjectId(dep_id)
     except Exception:
@@ -485,27 +487,56 @@ async def poller() -> None:
 # ----------------------------------------------------------------------------
 # Telegram UI
 # ----------------------------------------------------------------------------
-async def start_flow(event, user_id: int, amount: float) -> None:
-    """Show the exact amount / UPI ID instructions for an instant deposit."""
+def make_qr(upi_id: str, payee: str, amount, note: str):
+    """PNG QR for a UPI payment with the amount filled in. Returns a BytesIO, or None when qrcode is missing."""
+    try:
+        import io
+        from urllib.parse import quote
+
+        import qrcode
+    except ImportError:
+        return None
+    uri = f"upi://pay?pa={quote(upi_id, safe='@.-_')}&pn={quote(payee or 'Shop')}&am={float(amount):.2f}&cu=INR&tn={quote(note)}"
+    buf = io.BytesIO()
+    qrcode.make(uri).save(buf, format="PNG")
+    buf.seek(0)
+    buf.name = "upi_qr.png"
+    return buf
+
+
+async def start_flow(event, user_id: int, amount: float, user_states: dict | None = None) -> None:
+    """Show QR + UPI ID for the exact amount, then wait for the user's UTR (no extra button press)."""
     dep_id, upi_id = await start_deposit(user_id, amount)
     text = await _c["render"]("instant_upi_pay", amount=f"{round(float(amount), 2):g}", upi_id=upi_id,
                               minutes=str(WINDOW_MINUTES))
-    await event.respond(text, buttons=[
-        [Button.inline("✅ I've paid — send UTR", f"upim_tx_{dep_id}".encode(), style="success")],
-        [Button.inline("📸 Pay with screenshot instead", f"upim_manual_{dep_id}".encode(), style="primary")],
-        [Button.inline("❌ Cancel", b"goto_main_new", style="danger")],
-    ])
+    if user_states is not None:
+        user_states[user_id] = {"action": "upim_txn", "dep_id": dep_id}
+    cancel = [[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]]
+    payee = await _c["get_payee"]() if _c.get("get_payee") else ""
+    qr = make_qr(upi_id, payee, amount, f"DEP{dep_id[-6:]}")
+    if qr is None:
+        return await event.respond(text, buttons=cancel)
+    if len(text) <= 1000:
+        await event.client.send_file(event.chat_id, qr, caption=text, force_document=False, buttons=cancel)
+    else:
+        await event.client.send_file(event.chat_id, qr, force_document=False)
+        await event.respond(text, buttons=cancel)
+
+
+RETRY_PREFIXES = ("🕓", "❌ Send the UTR")
 
 
 async def handle_txn_text(event, user_states: dict) -> None:
     user_id = event.sender_id
     state = user_states.get(user_id) or {}
     dep_id = state.get("dep_id", "")
-    user_states.pop(user_id, None)
     if not dep_id:
+        user_states.pop(user_id, None)
         await event.respond("❌ Session expired. Start the deposit again.")
         return
     result = await submit_txn(user_id, dep_id, event.message.text or "")
+    if not result.startswith(RETRY_PREFIXES):      # final answer -> done; otherwise keep waiting for another try
+        user_states.pop(user_id, None)
     await event.respond(result, buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
 
 
@@ -534,7 +565,7 @@ async def _admin_home_text() -> tuple[str, list]:
     return "\n".join(lines), _admin_buttons(enabled)
 
 
-async def handle_callback(event, data: str, user_id: int, user_states: dict, is_admin, start_manual_deposit) -> None:
+async def handle_callback(event, data: str, user_id: int, user_states: dict, is_admin) -> None:
     """Handles every callback starting with 'upim_'."""
     from telethon.errors import MessageNotModifiedError
 
@@ -568,24 +599,10 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict, is_
         await edit(text, buttons)
         return await event.answer()
 
-    if data.startswith("upim_tx_"):
+    if data.startswith("upim_tx_"):      # kept for old messages that still carry the button
         dep_id = data[len("upim_tx_"):]
         user_states[user_id] = {"action": "upim_txn", "dep_id": dep_id}
         await event.respond(
-            "🔑 Send your **UTR** (12 digits) or the transaction ID from your UPI app.",
+            "🔑 Send your **UTR / transaction ID** from your UPI app.",
             buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
         return await event.answer()
-
-    if data.startswith("upim_manual_"):
-        dep_id = data[len("upim_manual_"):]
-        try:
-            oid = ObjectId(dep_id)
-        except Exception:
-            return await event.answer("Not found.", alert=True)
-        dep = await _c["deposits"].find_one_and_update(
-            {"_id": oid, "user_id": user_id, "provider": PROVIDER, "status": PENDING},
-            {"$set": {"status": "cancelled_by_user"}})
-        if dep is None:
-            return await event.answer("This payment is not open anymore.", alert=True)
-        await event.answer()
-        await start_manual_deposit(event, user_id, dep["amount"])

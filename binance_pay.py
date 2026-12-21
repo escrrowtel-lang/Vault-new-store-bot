@@ -92,6 +92,19 @@ def configured() -> bool:
     return bool(_key() and _secret() and (pay_id() or address()))
 
 
+def missing_env() -> list[str]:
+    """Names of the .env keys still missing (a Pay ID or a deposit address is enough, not both)."""
+    out = [n for n, v in (("BINANCE_API_KEY", _key()), ("BINANCE_API_SECRET", _secret())) if not v]
+    if not (pay_id() or address()):
+        out.append("BINANCE_PAY_ID (or BINANCE_DEPOSIT_ADDRESS)")
+    return out
+
+
+def seen_env() -> list[str]:
+    """Names (never values) of every BINANCE_* variable the bot actually sees - helps to spot typos."""
+    return sorted(k for k in os.environ if k.upper().startswith("BINANCE"))
+
+
 # ----------------------------------------------------------------------------
 # Pure helpers (no I/O)
 # ----------------------------------------------------------------------------
@@ -240,6 +253,11 @@ async def fetch_chain(start: datetime, end: datetime) -> list:
 
 
 async def test_connection() -> str:
+    if not configured():
+        seen = ", ".join(seen_env()) or "none"
+        return (f"❌ Missing in .env: {', '.join(missing_env())}\n"
+                f"Variables the bot can see: {seen}\n"
+                "Fix the names in /opt/vault-bot/.env, then run: sudo systemctl restart vault-bot")
     try:
         now = datetime.now(IST).replace(tzinfo=None)
         out = []
@@ -261,7 +279,7 @@ _c: dict = {}
 
 
 def init(*, payments_col, deposits_col, settings_col, now, credit, notify_admins, render, min_deposit,
-         upi_on, start_upi):
+         upi_on, start_upi=None):
     """credit(dep, label) -> bot.finalize_deposit_credit; render(key, **kw) -> awaitable str;
     upi_on() -> awaitable bool; start_upi(event, user_id, amount) -> awaitable."""
     _c.update(payments=payments_col, deposits=deposits_col, settings=settings_col, now=now, credit=credit,
@@ -345,11 +363,13 @@ async def _credit(dep_id, ref: str) -> str:
 
 async def submit(user_id: int, dep_id: str, raw: str, kind: str) -> str:
     """The user sent an Order ID (kind='pay') or TXID (kind='chain'). Returns the reply text."""
+    raw = (raw or "").strip().strip("`").strip()
+    if kind == "auto":   # a 64-character hash is an on-chain TXID, anything else is a Binance Pay Order ID
+        kind = "chain" if address() and re.fullmatch(r"(0x)?[0-9A-Fa-f]{64}", raw) else "pay"
     chain = kind == "chain"
     val = norm_id(raw, chain=chain)
     if not val:
-        return ("❌ That does not look like a TXID. Copy it exactly from the Binance app." if chain
-                else "❌ That does not look like an Order ID. Copy it exactly from the payment details in Binance.")
+        return "❌ That does not look like an Order ID. Copy it exactly from the payment details in Binance."
     try:
         oid = ObjectId(dep_id)
     except Exception:
@@ -411,46 +431,56 @@ def _methods_text() -> str:
     return ("\n│ " if STYLE == "tree" else "\n").join(lines)
 
 
-async def _show_instructions(event, user_id: int, amount: float) -> None:
+async def _show_instructions(event, user_id: int, user_states: dict, amount: float) -> None:
     dep = await start_deposit(user_id, amount)
     text = await _c["render"]("binance_pay", amount=f"{round(float(amount), 2):g}", usdt=dep["usdt"],
                               rate=dep["rate"], coin=coin(), methods=_methods_text(), minutes=str(WINDOW_MINUTES))
-    rows = []
-    if pay_id():
-        rows.append([Button.inline("⚡ I paid via Binance Pay", f"bnb_pay_{dep['_id']}".encode(), style="success")])
-    if address():
-        rows.append([Button.inline("⛓️ I paid on-chain", f"bnb_chain_{dep['_id']}".encode(), style="success")])
-    rows.append([Button.inline("📸 Pay with screenshot instead", f"bnb_manual_{dep['_id']}".encode(), style="primary")])
-    rows.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
-    await event.respond(text, buttons=rows)
+    user_states[user_id] = {"action": "bnb_txn", "dep_id": str(dep["_id"]), "kind": "auto"}
+    await event.respond(text, buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
 
 
-async def start_flow(event, user_id: int, amount: float) -> None:
-    """Called after the user typed a deposit amount and at least one instant method is on."""
+async def start_flow(event, user_id: int, user_states: dict, amount: float) -> None:
+    """The user chose Binance and typed the amount: show the Pay ID / address and wait for the Order ID."""
+    if not await is_on():
+        return await event.respond("⚠️ Binance deposits are switched off right now.")
+    await _show_instructions(event, user_id, user_states, amount)
+
+
+async def choose_method(event, user_id: int, user_states: dict, render_prompt) -> None:
+    """First screen of Add Credit: UPI or Binance (a single available method skips this screen)."""
     upi, bn = await _c["upi_on"](), await is_on()
     if upi and bn:
-        amt = f"{round(float(amount), 2):g}"
-        usdt = usdt_for(amount, await get_rate())
-        await event.respond(
-            f"💳 **Choose how to pay ₹{amt}**\n\n"
-            f"⚡ **Instant UPI** · pay ₹{amt} in any UPI app\n"
-            f"🪙 **Binance** · pay about {usdt} {coin()}",
-            buttons=[[Button.inline("⚡ Instant UPI", f"bnb_upi_{amt}".encode(), style="primary"),
-                      Button.inline("🪙 Binance", f"bnb_go_{amt}".encode(), style="success")],
-                     [Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
-    elif bn:
-        await _show_instructions(event, user_id, amount)
-    else:
-        await _c["start_upi"](event, user_id, amount)
+        user_states[user_id] = {"action": "deposit", "step": "method"}
+        return await event.edit(
+            "💳 **Add Credit**\n\nChoose how you want to pay:",
+            buttons=[[Button.inline("⚡ UPI (QR)", b"bnb_m_upi", style="primary"),
+                      Button.inline("🪙 Binance", b"bnb_m_bnb", style="success")],
+                     [Button.inline("🔙 Back", b"main", style="primary")]])
+    if not upi and not bn:
+        return await event.answer("❌ Deposits are not available right now. Please contact support.", alert=True)
+    await ask_amount(event, user_id, user_states, render_prompt, "upi" if upi else "binance")
+
+
+async def ask_amount(event, user_id: int, user_states: dict, render_prompt, method: str) -> None:
+    user_states[user_id] = {"action": "deposit", "step": "amount", "method": method}
+    head = "⚡ **UPI**" if method == "upi" else "🪙 **Binance**"
+    await event.edit(f"{head}\n\n{await render_prompt()}",
+                     buttons=[[Button.inline("🔙 Cancel", b"main", style="danger")]])
 
 
 async def handle_txn_text(event, user_states: dict) -> None:
     user_id = event.sender_id
-    state = user_states.pop(user_id, None) or {}
+    state = user_states.get(user_id) or {}
     if not state.get("dep_id"):
+        user_states.pop(user_id, None)
         return await event.respond("❌ Session expired. Start the deposit again.")
-    result = await submit(user_id, state["dep_id"], event.message.text or "", state.get("kind", "pay"))
+    result = await submit(user_id, state["dep_id"], event.message.text or "", state.get("kind", "auto"))
+    if not result.startswith(RETRY_PREFIXES):      # final answer -> done; otherwise keep waiting for another try
+        user_states.pop(user_id, None)
     await event.respond(result, buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
+
+
+RETRY_PREFIXES = ("🕓", "⏳", "❌ That does not look like", "⚠️")
 
 
 async def handle_rate_text(event, user_states: dict) -> None:
@@ -461,16 +491,23 @@ async def handle_rate_text(event, user_states: dict) -> None:
 
 async def _admin_home_text() -> tuple[str, list]:
     enabled, rate = await is_enabled(), await get_rate()
+    miss = missing_env()
     lines = [
         "🪙 **Binance Deposits**", "━━━━━━━━━━━━━━━━━━━━",
-        f"▸ **Status** · {'🟢 ON' if enabled else '🔴 OFF'}",
-        f"▸ **API key** · {'✅ set' if _key() and _secret() else '❌ missing in .env'}",
-        f"▸ **Pay ID** · {'`' + pay_id() + '`' if pay_id() else '— (optional)'}",
-        f"▸ **Deposit address** · {'`' + address() + '`' if address() else '— (optional)'}  {network()}",
-        f"▸ **Rate** · {'₹' + format(rate, 'f') + ' per ' + coin() if rate else '❌ not set'}",
+        f"▸ **Status** · {'🟢 ON' if enabled else '🔴 OFF'}"
+        + ("  ⚠️ not visible to users yet" if enabled and (miss or not rate) else ""),
+        f"▸ **API key** · {'✅ set' if _key() else '❌ BINANCE_API_KEY missing'}",
+        f"▸ **API secret** · {'✅ set' if _secret() else '❌ BINANCE_API_SECRET missing'}",
+        f"▸ **Pay ID** · {'`' + pay_id() + '`' if pay_id() else '— (BINANCE_PAY_ID)'}",
+        f"▸ **Deposit address** · {'`' + address() + '`' if address() else '— (BINANCE_DEPOSIT_ADDRESS)'}  {network()}",
+        f"▸ **Rate** · {'₹' + format(rate, 'f') + ' per ' + coin() if rate else '❌ not set (💱 Set rate)'}",
         f"▸ **Payment window** · {WINDOW_MINUTES} min", "━━━━━━━━━━━━━━━━━━━━",
-        "__Users pay in USDT, send the Order ID / TXID, and the balance is added automatically.__",
     ]
+    if miss:
+        lines.append("⚠️ Missing in .env: " + ", ".join(miss) + "\nAfter editing .env restart the bot: "
+                     "`sudo systemctl restart vault-bot`")
+    else:
+        lines.append("__Users pay in USDT, send the Order ID, and the balance is added automatically.__")
     return "\n".join(lines), [
         [Button.inline("🔴 Turn OFF" if enabled else "🟢 Turn ON", b"bnb_admin_toggle",
                        style="danger" if enabled else "success")],
@@ -480,7 +517,7 @@ async def _admin_home_text() -> tuple[str, list]:
     ]
 
 
-async def handle_callback(event, data: str, user_id: int, user_states: dict, is_admin, start_manual_deposit) -> None:
+async def handle_callback(event, data: str, user_id: int, user_states: dict, is_admin, render_prompt=None) -> None:
     """Handles every callback starting with 'bnb_'."""
     from telethon.errors import MessageNotModifiedError
 
@@ -505,43 +542,10 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict, is_
             pass
         return await event.answer()
 
-    def amount_of(prefix: str):
-        try:
-            amt = float(data[len(prefix):])
-        except ValueError:
-            return None
-        return amt if amt >= _c["min_deposit"]() else None
-
-    if data.startswith("bnb_upi_") or data.startswith("bnb_go_"):
-        prefix = "bnb_upi_" if data.startswith("bnb_upi_") else "bnb_go_"
-        amt = amount_of(prefix)
-        if amt is None:
-            return await event.answer("Start the deposit again.", alert=True)
-        await event.answer()
-        if prefix == "bnb_go_":
-            if not await is_on():
-                return await event.respond("⚠️ Binance deposits are switched off right now.")
-            return await _show_instructions(event, user_id, amt)
-        return await _c["start_upi"](event, user_id, amt)
-
-    for kind, prefix, ask in (
-        ("pay", "bnb_pay_", "🔑 Send the **Order ID** from your Binance Pay payment details."),
-        ("chain", "bnb_chain_", "🔑 Send the **TXID** (transaction hash) of your transfer."),
-    ):
-        if data.startswith(prefix):
-            user_states[user_id] = {"action": "bnb_txn", "dep_id": data[len(prefix):], "kind": kind}
-            await event.respond(ask, buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
-            return await event.answer()
-
-    if data.startswith("bnb_manual_"):
-        try:
-            oid = ObjectId(data[len("bnb_manual_"):])
-        except Exception:
-            return await event.answer("Not found.", alert=True)
-        dep = await _c["deposits"].find_one_and_update(
-            {"_id": oid, "user_id": user_id, "provider": PROVIDER, "status": PENDING},
-            {"$set": {"status": "cancelled_by_user"}})
-        if dep is None:
-            return await event.answer("This payment is not open anymore.", alert=True)
-        await event.answer()
-        await start_manual_deposit(event, user_id, dep["amount"])
+    if data in ("bnb_m_upi", "bnb_m_bnb"):
+        method = "upi" if data == "bnb_m_upi" else "binance"
+        ok = await _c["upi_on"]() if method == "upi" else await is_on()
+        if not ok:
+            return await event.answer("This payment method is not available right now.", alert=True)
+        await ask_amount(event, user_id, user_states, render_prompt, method)
+        return await event.answer()

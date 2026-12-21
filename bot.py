@@ -1560,12 +1560,14 @@ async def callback_handler(event):
 
         # ---------- INSTANT UPI (email verified) ----------
         if data.startswith("upim_"):
-            await upi_mail.handle_callback(event, data, user_id, user_states, is_admin, start_manual_deposit)
+            await upi_mail.handle_callback(event, data, user_id, user_states, is_admin)
             return
 
         # ---------- BINANCE (API verified) ----------
         if data.startswith("bnb_"):
-            await binance_pay.handle_callback(event, data, user_id, user_states, is_admin, start_manual_deposit)
+            async def _dep_prompt():
+                return await menu_config.render("deposit_prompt", min_deposit=f"{MIN_DEPOSIT:g}")
+            await binance_pay.handle_callback(event, data, user_id, user_states, is_admin, _dep_prompt)
             return
 
         # ---------- CUSTOM MENU BUTTONS ----------
@@ -2246,19 +2248,13 @@ async def callback_handler(event):
                 await event.answer()
                 return
 
-            if not await get_upi_id():
-                msg = "❌ Deposits aren't set up yet — the bot owner needs to set a UPI ID first."
-                if await is_admin(user_id):
-                    msg += "\n\nGo to Admin Panel → Finance & Transactions → Set UPI ID."
-                await event.answer(msg, alert=True)
-                return
-
-            user_states[user_id] = {"action": "deposit", "step": "amount"}
-            await event.edit(
-                await menu_config.render("deposit_prompt", min_deposit=f"{MIN_DEPOSIT:g}"),
-                buttons=[[Button.inline("🔙 Cancel", b"main", style="danger")]],
-            )
-            await event.answer()
+            async def _dep_prompt():
+                return await menu_config.render("deposit_prompt", min_deposit=f"{MIN_DEPOSIT:g}")
+            await binance_pay.choose_method(event, user_id, user_states, _dep_prompt)
+            try:
+                await event.answer()
+            except Exception:
+                pass
             return
 
         if data.startswith("cancel_my_deposit_"):
@@ -3661,62 +3657,18 @@ async def finalize_deposit_credit(deposit: dict, approver_label: str,
     )
 
 
-async def start_manual_deposit(event, user_id: int, amount: float):
-    """Static UPI QR + screenshot + admin approval fallback/manual option."""
-    state = user_states.setdefault(user_id, {"action": "deposit"})
-    state["action"] = "deposit"
-    state["amount"] = amount
-
-    txn_id = f"DEP{datetime.now().strftime('%y%m%d%H%M')}{random.randint(1000,9999)}"
-    state["txn_id"] = txn_id
-
-    upi_id = await get_upi_id()
-    payee_name = await get_payee_name()
-    if not upi_id:
-        msg = "❌ Manual deposits aren't set up yet — the bot owner needs to set a UPI ID first."
-        if await is_admin(user_id):
-            msg += "\n\nGo to Admin Panel → Finance & Transactions → Set UPI ID."
-        await event.respond(
-            msg,
-            buttons=[[Button.inline("🔙 Back", b"main", style="danger")]]
-        )
-        user_states.pop(user_id, None)
-        return
-
-    upi_string = f"upi://pay?pa={upi_id}&pn={payee_name}&am={amount}&tn={txn_id}"
-    img = qrcode.make(upi_string)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
-    buf.name = "manual_upi_qr.png"
-
-    caption = (
-        f"💳 **Manual Deposit ₹{amount}**\n"
-        f"🔑 **Txn ID:** `{txn_id}`\n\n"
-        f"📌 **Mention this Txn ID in the payment note if possible.**\n\n"
-        f"1️⃣ Scan the QR and complete payment.\n"
-        f"2️⃣ Send the payment screenshot here.\n"
-        f"3️⃣ An admin will verify and approve it manually."
-    )
-
-    await ctx()["client"].send_file(
-        event.chat_id,
-        buf,
-        caption=caption,
-        force_document=False,
-        buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]],
-    )
-    state["step"] = "screenshot"
-
-
-
 async def process_deposit_step(event):
+    """Add Credit: method (UPI / Binance) is chosen by button, then the user types the amount."""
     user_id = event.sender_id
     state = user_states.get(user_id)
     if not state or state["action"] != "deposit":
         return
 
     step = state["step"]
+    if step == "method":
+        await event.respond("👆 Please choose a payment method with the buttons above.")
+        return
+
     if step == "amount":
         try:
             amount = float(event.message.text.strip())
@@ -3729,138 +3681,15 @@ async def process_deposit_step(event):
             )
             return
 
-        state["amount"] = amount
-        if await upi_mail.is_on() or await binance_pay.is_on():
-            state["step"] = "upim_choice"
-            await binance_pay.start_flow(event, user_id, amount)
-            return
-        await start_manual_deposit(event, user_id, amount)
-        return
-
-    elif step == "screenshot":
-        if not event.message.photo:
-            await event.respond(
-                "❌ Please send only **one** payment screenshot.",
-                buttons=[[Button.inline("🔙 Cancel", b"goto_main_new", style="danger")]]
-            )
-            return
-
-        # IMPORTANT: lock this deposit flow BEFORE the first await.
-        # Telegram can dispatch 2–3 photos almost simultaneously (especially an
-        # album). Without this immediate state change, every photo can create a
-        # separate pending deposit and therefore a separate Approve button.
-        state["step"] = "processing_screenshot"
-
-        amount = state["amount"]
-        txn_id = state.get("txn_id", "N/A")
-
-        # Second safety layer: even if the UI/state got out of sync, never
-        # create another request while this user already has one pending.
-        existing_pending = await deposits_col.find_one(
-            {"user_id": user_id, "status": "pending"}
-        )
-        if existing_pending:
+        method = state.get("method", "upi")
+        if method == "binance":
+            await binance_pay.start_flow(event, user_id, user_states, amount)
+        elif await upi_mail.is_on():
+            await upi_mail.start_flow(event, user_id, amount, user_states)
+        else:
             user_states.pop(user_id, None)
-            await event.respond(
-                "⏳ **You already have a pending deposit request.**\n\n"
-                "Your extra screenshot was ignored. Please wait for admin approval "
-                "or cancel the existing request first.",
-                buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]]
-            )
-            return
-
-        try:
-            result = await deposits_col.insert_one({
-                "user_id": user_id,
-                "amount": amount,
-                "txn_id": txn_id,
-                "proof_type": "screenshot",
-                "status": "pending",
-                "created_at": now_ist()
-            })
-            dep_id = result.inserted_id
-
-            photo_bytes = await event.message.download_media(file=bytes)
-            if not photo_bytes:
-                raise RuntimeError("Could not download payment screenshot.")
-
-            photo_io = io.BytesIO(photo_bytes)
-            photo_io.name = "payment_proof.jpg"
-
-            admin_msg_refs = []
-            for admin in await get_all_admin_ids():
-                try:
-                    photo_io.seek(0)
-                    sent = await ctx()['client'].send_file(
-                        admin,
-                        photo_io,
-                        caption=(
-                            f"🔔 **New Deposit Request**\n"
-                            f"User: `{user_id}`\n"
-                            f"Amount: ₹{amount}\n"
-                            f"Txn ID: `{txn_id}`"
-                        ),
-                        buttons=[[
-                            Button.inline("✅ Approve", f"approve_{dep_id}", style="success"),
-                            Button.inline("❌ Reject", f"reject_{dep_id}", style="danger")
-                        ]]
-                    )
-                    admin_msg_refs.append({
-                        "admin_id": admin,
-                        "message_id": sent.id
-                    })
-                except Exception as e:
-                    logging.error(
-                        f"Could not send deposit {dep_id} to admin {admin}: {e}"
-                    )
-
-            await deposits_col.update_one(
-                {"_id": dep_id},
-                {"$set": {"admin_msg_refs": admin_msg_refs}}
-            )
-
-            # If there are no reachable admins, do not leave the customer's
-            # money request stuck forever as pending.
-            if not admin_msg_refs:
-                await deposits_col.update_one(
-                    {"_id": dep_id, "status": "pending"},
-                    {"$set": {
-                        "status": "submission_failed",
-                        "failure_reason": "no_admin_notification_delivered"
-                    }}
-                )
-                user_states[user_id] = {
-                    "action": "deposit",
-                    "step": "screenshot",
-                    "amount": amount,
-                    "txn_id": txn_id,
-                }
-                await event.respond(
-                    "❌ Deposit proof could not be submitted to admin right now. "
-                    "Please try sending the screenshot again shortly."
-                )
-                return
-
-            user_states.pop(user_id, None)
-            await event.respond(
-                f"✅ Deposit request submitted! Amount: ₹{amount}, Txn ID: `{txn_id}`\n\n"
-                "Only the **first screenshot** was accepted. Extra screenshots are ignored.",
-                buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]]
-            )
-
-        except Exception as e:
-            logging.exception(f"Deposit screenshot submission failed for {user_id}: {e}")
-            # Restore the screenshot step so the user can retry.
-            state["step"] = "screenshot"
-            await event.respond(
-                "❌ Could not submit your payment proof. Please send the screenshot again."
-            )
-        return
-
-    elif step == "processing_screenshot":
-        # An extra image arrived while the first one is still being processed.
-        # Ignore it completely so it cannot generate another admin approval.
-        return
+            await event.respond("⚠️ UPI deposits are switched off right now. Please try again later.",
+                                buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
 
 
 # ============================================================
@@ -4685,6 +4514,7 @@ async def main():
         now=now_ist, get_upi_id=get_upi_id,
         credit=lambda dep, label: finalize_deposit_credit(dep, approver_label=label),
         notify_admins=_notify_admins, render=menu_config.render, min_deposit=lambda: MIN_DEPOSIT,
+        get_payee=get_payee_name,
     )
     await upi_mail.ensure_indexes()
     asyncio.create_task(upi_mail.poller())

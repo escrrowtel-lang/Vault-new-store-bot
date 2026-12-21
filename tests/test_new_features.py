@@ -250,8 +250,9 @@ def test_sender_ok():
 
 
 def test_valid_utr_and_amounts():
-    assert um.valid_utr(" ab123456 ") == "AB123456"
-    assert um.valid_utr("12 34") is None and um.valid_utr("abc") is None
+    assert um.valid_utr(" ab12345678 ") == "AB12345678"
+    assert um.valid_utr("1234567890") and um.valid_utr("412345678901") and um.valid_utr("1" * 20)   # 10 / 12 / 20 digits
+    assert um.valid_utr("12 34") is None and um.valid_utr("abc") is None and um.valid_utr("123456789") is None
     assert um.amounts_equal(100, Decimal("100.00")) and not um.amounts_equal(100, 100.5)
 
 
@@ -763,9 +764,9 @@ def test_binance_ui_templates():
 
 
 class FakeEv:
-    def __init__(self, text, ents=()):
-        self.sender_id = 5
-        self.message = types.SimpleNamespace(raw_text=text, entities=list(ents))
+    def __init__(self, text, ents=(), sender=5):
+        self.sender_id = sender
+        self.message = types.SimpleNamespace(raw_text=text, text=text, entities=list(ents))
         self.sent = []
 
     async def respond(self, text, buttons=None):
@@ -821,6 +822,119 @@ def test_listing_design_helpers():
     assert "Buy Account" in out and "**60** accounts" in out
     assert "{stock_list}" in mc.DEFAULT_TEMPLATES["buy_countries"]
     assert mc.check_template("buy_countries", mc.DEFAULT_TEMPLATES["buy_countries"]) is None
+
+
+class FakeCb(FakeEv):
+    """Callback-style event: edit/answer are recorded too."""
+    def __init__(self):
+        super().__init__("")
+        self.edits, self.answers = [], []
+
+    async def edit(self, text, buttons=None):
+        self.edits.append((text, buttons))
+
+    async def answer(self, text=None, alert=False):
+        self.answers.append(text)
+
+
+def test_binance_env_diagnostics_and_test_button():
+    for k in list(os.environ):
+        if k.startswith("BINANCE"):
+            del os.environ[k]
+    e = BEnv.__new__(BEnv)
+    BEnv.__init__(e)                                  # sets env + injects
+    for k in ("BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_PAY_ID", "BINANCE_DEPOSIT_ADDRESS"):
+        os.environ.pop(k, None)
+    os.environ["BINANCE_APIKEY"] = "typo"
+    assert not bp.configured() and "BINANCE_API_KEY" in bp.missing_env()[0]
+    out = run_sync(bp.test_connection())
+    assert out.startswith("❌ Missing in .env") and "BINANCE_APIKEY" in out and "typo" not in out
+    text, _ = run_sync(bp._admin_home_text())
+    assert "BINANCE_API_KEY missing" in text and "restart" in text
+
+
+def test_add_credit_method_flow_and_retry():
+    e = BEnv()
+    users, calls = {}, []
+
+    async def prompt():
+        return "Send amount"
+
+    async def go():
+        ev = FakeCb()
+        e_upi = [True]
+
+        async def upi_on():
+            return e_upi[0]
+        bp._c["upi_on"] = upi_on
+        await bp.choose_method(ev, 7, users, prompt)                  # both on -> chooser
+        assert users[7] == {"action": "deposit", "step": "method"} and "Choose how" in ev.edits[0][0]
+        ev = FakeCb()
+        await bp.handle_callback(ev, "bnb_m_bnb", 7, users, None, prompt)
+        assert users[7] == {"action": "deposit", "step": "amount", "method": "binance"}
+        e_upi[0] = False                                               # only Binance on -> skip chooser
+        ev = FakeCb()
+        await bp.choose_method(ev, 8, users, prompt)
+        assert users[8]["method"] == "binance"
+        await bp.set_enabled(False)                                    # nothing on -> message, no state
+        ev = FakeCb()
+        await bp.choose_method(ev, 9, users, prompt)
+        assert "not available" in ev.answers[0] and 9 not in users
+        await bp.set_enabled(True)
+        # amount typed -> instructions shown and the bot waits for the Order ID right away
+        ev = FakeEv("")
+        await bp.start_flow(ev, 7, users, 100)
+        assert users[7]["action"] == "bnb_txn" and users[7]["kind"] == "auto" and "binance_pay" in ev.sent[0]
+        # not found -> stays waiting; found -> credited and state cleared
+        ev = FakeEv("ORDER000077", sender=7)
+        await bp.handle_txn_text(ev, users)
+        assert "not found yet" in ev.sent[0] and 7 in users
+        e.pay = [e.pay_item("ORDER000077")]
+        ev = FakeEv("ORDER000077", sender=7)
+        await bp.handle_txn_text(ev, users)
+        assert "credited" in ev.sent[0] and 7 not in users and len(e.credited) == 1
+
+    run_sync(go())
+
+
+def test_binance_auto_kind_detects_chain_hash():
+    e = BEnv()
+    tx = "ab" * 32
+
+    async def go():
+        d = await bp.start_deposit(1, 100)
+        e.chain = [e.chain_item(tx)]
+        assert "credited" in await bp.submit(1, str(d["_id"]), tx, "auto")
+
+    run_sync(go())
+
+
+def test_upi_qr_and_retry_state():
+    qr = um.make_qr("shop@upi", "My Shop", 100, "DEP123")
+    try:
+        import qrcode  # noqa: F401
+        assert qr is not None and qr.read(8) == b"\x89PNG\r\n\x1a\n"
+    except ImportError:
+        assert qr is None
+    e = Env()
+    users = {}
+
+    async def go():
+        dep_id, _ = await um.start_deposit(1, 100)
+        users[1] = {"action": "upim_txn", "dep_id": dep_id}
+        ev = FakeEv("1234567890123456789", sender=1)       # 19 digits, nothing found yet
+        await um.handle_txn_text(ev, users)
+        assert "not found yet" in ev.sent[0] and 1 in users          # keeps waiting
+        ev = FakeEv("12", sender=1)
+        await um.handle_txn_text(ev, users)
+        assert "10 to 20 digits" in ev.sent[0] and 1 in users
+        e.t += timedelta(minutes=1)
+        await um.record_payment(Decimal("100"), "TXNQ1", "98765432109876543210", e.t)
+        ev = FakeEv("98765432109876543210", sender=1)      # 20 digit id works
+        await um.handle_txn_text(ev, users)
+        assert "credited" in ev.sent[0] and 1 not in users and len(e.credited) == 1
+
+    run_sync(go())
 
 
 if __name__ == "__main__":
