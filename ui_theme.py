@@ -108,6 +108,71 @@ def card(title: str, rows=None, footer: str | None = None, icon: str = "💎") -
     return render(title, [_row(label, value) for label, value in rows or []], footer, icon)
 
 
+
+# ---------------------------------------------------------------------------
+# country flags / listing helpers
+# ---------------------------------------------------------------------------
+_ISO = {
+    "india": "IN", "united states": "US", "usa": "US", "us": "US", "america": "US", "united kingdom": "GB",
+    "uk": "GB", "england": "GB", "canada": "CA", "australia": "AU", "germany": "DE", "france": "FR",
+    "italy": "IT", "spain": "ES", "portugal": "PT", "netherlands": "NL", "belgium": "BE", "switzerland": "CH",
+    "austria": "AT", "sweden": "SE", "norway": "NO", "denmark": "DK", "finland": "FI", "ireland": "IE",
+    "poland": "PL", "ukraine": "UA", "russia": "RU", "belarus": "BY", "kazakhstan": "KZ", "uzbekistan": "UZ",
+    "turkey": "TR", "turkiye": "TR", "israel": "IL", "saudi arabia": "SA", "uae": "AE",
+    "united arab emirates": "AE", "qatar": "QA", "kuwait": "KW", "oman": "OM", "bahrain": "BH", "iran": "IR",
+    "iraq": "IQ", "pakistan": "PK", "bangladesh": "BD", "sri lanka": "LK", "nepal": "NP", "bhutan": "BT",
+    "afghanistan": "AF", "china": "CN", "hong kong": "HK", "taiwan": "TW", "japan": "JP", "south korea": "KR",
+    "korea": "KR", "vietnam": "VN", "thailand": "TH", "malaysia": "MY", "singapore": "SG", "indonesia": "ID",
+    "philippines": "PH", "myanmar": "MM", "cambodia": "KH", "laos": "LA", "egypt": "EG", "morocco": "MA",
+    "algeria": "DZ", "tunisia": "TN", "nigeria": "NG", "ghana": "GH", "kenya": "KE", "ethiopia": "ET",
+    "south africa": "ZA", "tanzania": "TZ", "uganda": "UG", "brazil": "BR", "argentina": "AR", "chile": "CL",
+    "colombia": "CO", "peru": "PE", "venezuela": "VE", "mexico": "MX", "cuba": "CU", "new zealand": "NZ",
+    "greece": "GR", "czech republic": "CZ", "czechia": "CZ", "romania": "RO", "hungary": "HU", "bulgaria": "BG",
+    "serbia": "RS", "croatia": "HR", "georgia": "GE", "armenia": "AM", "azerbaijan": "AZ", "moldova": "MD",
+    "latvia": "LV", "lithuania": "LT", "estonia": "EE", "jordan": "JO", "lebanon": "LB", "syria": "SY",
+    "yemen": "YE", "mongolia": "MN", "maldives": "MV", "cyprus": "CY", "iceland": "IS", "luxembourg": "LU",
+}
+
+
+def flag(country: str) -> str:
+    """Flag emoji for a country name or 2-letter code; 🌍 when unknown."""
+    name = (country or "").strip().lower()
+    code = name.upper() if len(name) == 2 and name.isalpha() else _ISO.get(name)
+    if not code:
+        return "🌍"
+    return "".join(chr(0x1F1E6 + ord(c) - 65) for c in code)
+
+
+def nice_country(country: str) -> str:
+    """'INDIA' -> 'India' (names the admin typed in capitals look shouty)."""
+    c = (country or "").strip()
+    return c.title() if c.isupper() and len(c) > 2 else c
+
+
+def country_button(country: str, count: int) -> str:
+    return f"{flag(country)} {nice_country(country)} · {count}"
+
+
+def price_button(price, count: int) -> str:
+    """Price button label: 🔥 when nearly sold out, 💎 otherwise."""
+    if count <= 3:
+        return f"🔥 {money(price)} · only {count} left"
+    return f"💎 {money(price)} · {count} available"
+
+
+def join_lines(lines) -> str:
+    """Join lines so a multi-line value stays inside the tree frame."""
+    return ("\n│ " if STYLE == "tree" else "\n").join(lines)
+
+
+def stock_list(rows, limit: int = 15) -> str:
+    """rows = [(country, count)] -> one line per country with flag, best stocked first."""
+    rows = sorted(rows, key=lambda r: (-r[1], str(r[0])))
+    lines = [f"{flag(c)} **{nice_country(c)}** · `{n}` in stock" for c, n in rows[:limit]]
+    if len(rows) > limit:
+        lines.append(f"__…and {len(rows) - limit} more countries__")
+    return join_lines(lines)
+
 # ---------------------------------------------------------------------------
 # user screens
 # ---------------------------------------------------------------------------
@@ -142,15 +207,20 @@ def join_required() -> str:
     )
 
 
-def buy_countries() -> str:
-    return render("Buy Account", [_text("🌍 Select a country to see price-wise stock:")], icon="🛒")
+def buy_countries(stock_list_text: str = "", total="") -> str:
+    items = [_text("🌍 Select a country to see price-wise stock:")]
+    if stock_list_text:
+        items += [GAP, _text(stock_list_text)]
+    return render(
+        "Buy Account", items,
+        footer=f"📦 **{total}** accounts ready to deliver" if total != "" else None, icon="🛒")
 
 
 def country_prices(country: str, total: int) -> str:
     return card(
         "Choose Your Price",
-        [("Country", country), ("Total stock", f"`{total}`")],
-        footer="💵 Select a price below:",
+        [("Country", f"{flag(country)} {nice_country(country)}"), ("Total stock", f"`{total}`")],
+        footer="💵 Select a price below:\n🔥 = almost sold out",
         icon="🌍",
     )
 

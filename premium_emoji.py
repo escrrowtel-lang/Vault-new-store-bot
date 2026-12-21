@@ -403,13 +403,11 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         await _list(event)
         return await event.answer("Removed")
     if act == "add":
-        user_states[user_id] = {"action": "pe_add"}
+        user_states[user_id] = {"action": "pe_add", "step": "normal"}
         await event.respond(
-            "✨ **Add premium emoji**\n"
-            "Send a message with premium emoji from your emoji keyboard.\n\n"
-            "• `🛒 <premium emoji>` → every normal 🛒 becomes that premium emoji\n"
-            "• just `<premium emoji>` → replaces its own normal version\n"
-            "You can put several pairs in one message.",
+            "✨ **Add premium emoji** · step 1 of 2\n"
+            "Send the **normal emoji** you want to replace (for example 🛒).\n"
+            "You can send several in one message, e.g. `🛒 💰 ✅`.",
             buttons=[[_b("✖️ Cancel", "pe:home", "danger")]])
         return await event.answer()
     if act == "toggle":
@@ -432,16 +430,50 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
 
 
 async def handle_text(event, state: dict, user_states: dict) -> None:
+    """Two steps: 1) the admin sends the normal emoji, 2) sends the premium emoji for them.
+
+    A message that already holds premium emoji ('🛒 <premium>') is still understood in step 1."""
     user_id = event.sender_id
     if state.get("action") != "pe_add":
         return
     msg = event.message
-    pairs = extract_pairs(msg.raw_text or "", msg.entities or [])
-    if not pairs:
-        return await event.respond("❌ I found no premium emoji in that message. Pick one from your emoji "
-                                   "keyboard (it needs Telegram Premium) and send it again.")
-    await add_mappings(pairs)
-    user_states.pop(user_id, None)
-    shown = "\n".join(f"{n} → {a}  (`{d}`)" for n, d, a in pairs)
-    note = "" if _state["enabled"] else "\n\nPremium emoji is still OFF — turn it ON in the menu."
-    await event.respond(f"✅ Saved {len(pairs)} emoji:\n{shown}{note}", buttons=[[_b("✨ Premium Emoji", "pe:home")]])
+    text, ents = msg.raw_text or "", msg.entities or []
+    customs = sorted((e for e in ents if isinstance(e, tl.MessageEntityCustomEmoji)), key=lambda e: e.offset)
+
+    async def save(pairs):
+        await add_mappings(pairs)
+        user_states.pop(user_id, None)
+        shown = "\n".join(f"{n} → {a}" for n, _d, a in pairs)
+        note = "" if _state["enabled"] else "\n\nPremium emoji is still OFF — turn it ON in the menu."
+        await event.respond(f"✅ Saved {len(pairs)} emoji. From now on they are replaced everywhere "
+                            f"(messages and button icons):\n{shown}{note}",
+                            buttons=[[_b("➕ Add more", "pe:add", "success"), _b("✨ Premium Emoji", "pe:home")]])
+
+    if state.get("step") == "premium":
+        normals = state.get("normals", [])
+        if not customs:
+            return await event.respond("❌ I found no premium emoji in that message. Pick it from your emoji keyboard "
+                                       "(this needs Telegram Premium) and send it again.")
+        if len(customs) != len(normals):
+            return await event.respond(
+                f"❌ You chose {len(normals)} normal emoji ({' '.join(normals)}) but sent {len(customs)} premium "
+                f"emoji. Send exactly {len(normals)}, in the same order.")
+        pairs = [(n, int(c.document_id), _u16_slice(text, c.offset, c.offset + c.length))
+                 for n, c in zip(normals, customs)]
+        return await save(pairs)
+
+    if customs:  # shortcut: '🛒 <premium>' in one message
+        pairs = extract_pairs(text, ents)
+        if pairs:
+            return await save(pairs)
+    normals = list(dict.fromkeys(_EMOJI_RE.findall(text)))
+    if not normals:
+        return await event.respond("❌ I found no emoji. Send the normal emoji you want to replace, e.g. 🛒")
+    if len(normals) > 20:
+        return await event.respond("❌ Send at most 20 emoji at a time.")
+    state.update(step="premium", normals=normals)
+    user_states[user_id] = state
+    await event.respond(
+        f"✨ Step 2 of 2\nNow send the **premium emoji** for {' '.join(normals)}"
+        + (" — in the same order." if len(normals) > 1 else "."),
+        buttons=[[_b("✖️ Cancel", "pe:home", "danger")]])

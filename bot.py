@@ -1877,14 +1877,20 @@ async def callback_handler(event):
 
         # ---------- BUY / COUNTRY / PRICE ----------
         if data == "buy":
-            countries = await accounts_col.distinct("country", {"status": "available"})
-            if not countries:
+            by_country = await accounts_col.aggregate([
+                {"$match": {"status": "available"}},
+                {"$group": {"_id": "$country", "count": {"$sum": 1}}},
+            ]).to_list(length=None)
+            rows = [(r["_id"], r["count"]) for r in by_country if r["_id"]]
+            if not rows:
                 await event.answer("❌ No accounts available!", alert=True)
                 return
-            buttons = [[Button.inline(c, f"country_{c}", style="primary")] for c in countries]
+            rows.sort(key=lambda r: (-r[1], str(r[0])))
+            buttons = [[Button.inline(ui_theme.country_button(c, n), f"country_{c}", style="primary")] for c, n in rows]
             buttons.append([Button.inline("🔙 Back", b"main", style="primary")])
             await event.edit(
-                await menu_config.render("buy_countries"),
+                await menu_config.render("buy_countries", stock_list=ui_theme.stock_list(rows),
+                                         total=str(sum(n for _, n in rows))),
                 buttons=buttons,
             )
             await event.answer()
@@ -1908,7 +1914,7 @@ async def callback_handler(event):
                 price = item["_id"] if item["_id"] is not None else DEFAULT_PRICE
                 count = item["count"]
                 retail = round(price * acct_markup, 2)
-                btns.append([Button.inline(f"₹{retail} ({count} available)", f"price_{country}_{price}", style="primary")])
+                btns.append([Button.inline(ui_theme.price_button(retail, count), f"price_{country}_{price}", style="primary")])
             btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
             await event.edit(
                 ui_theme.country_prices(country, total_count),
@@ -1928,7 +1934,7 @@ async def callback_handler(event):
                 "action": "awaiting_confirmation", "country": country,
                 "price": price, "retail_price": retail_price
             }
-            confirm_text = ui_theme.confirm_purchase(country, retail_price, stock)
+            confirm_text = ui_theme.confirm_purchase(f"{ui_theme.flag(country)} {ui_theme.nice_country(country)}", retail_price, stock)
             buttons = [
                 [Button.inline("✅ Confirm Purchase", b"confirm_purchase", style="success")],
                 [Button.inline("❌ Cancel", b"cancel_purchase", style="danger")]
@@ -2107,7 +2113,7 @@ async def callback_handler(event):
                 for item in agg:
                     price_val = item["_id"] if item["_id"] is not None else DEFAULT_PRICE
                     count = item["count"]
-                    btns.append([Button.inline(f"₹{price_val} ({count} available)", f"price_{country}_{price_val}", style="primary")])
+                    btns.append([Button.inline(ui_theme.price_button(price_val, count), f"price_{country}_{price_val}", style="primary")])
                 btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
                 await event.edit(
                     ui_theme.country_prices(country, total_count),

@@ -40,21 +40,21 @@ TEMPLATE_FIELDS = {
     "welcome": {"display_name"},
     "main_menu": {"display_name"},
     "join_required": set(),
-    "buy_countries": set(),
+    "buy_countries": {"stock_list", "total"},
     "balance": {"balance"},
     "deposit_prompt": {"min_deposit"},
     "instant_upi_pay": {"amount", "upi_id", "minutes"},
     "binance_pay": {"amount", "usdt", "rate", "coin", "methods", "minutes"},
 }
 SAMPLE = {"display_name": "OTP Shop Bot", "balance": "250", "min_deposit": "10",
-          "amount": "100", "upi_id": "name@bank", "minutes": "10",
+          "amount": "100", "upi_id": "name@bank", "minutes": "10", "stock_list": "🇮🇳 **India** · `12` in stock", "total": "12",
           "usdt": "1.09", "rate": "92", "coin": "USDT", "methods": "Binance Pay ID · `123456`"}
 
 _DEFAULT_BUILDERS = {
     "welcome": lambda: ui_theme.welcome("{display_name}"),
     "main_menu": lambda: ui_theme.main_menu("{display_name}"),
     "join_required": ui_theme.join_required,
-    "buy_countries": ui_theme.buy_countries,
+    "buy_countries": lambda: ui_theme.buy_countries("{stock_list}", "{total}"),
     "balance": lambda: ui_theme.balance("{balance}"),
     "deposit_prompt": lambda: ui_theme.deposit_prompt("{min_deposit}"),
     "instant_upi_pay": lambda: ui_theme.instant_upi_pay("{amount}", "{upi_id}", "{minutes}"),

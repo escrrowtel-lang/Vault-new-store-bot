@@ -762,6 +762,67 @@ def test_binance_ui_templates():
     assert mc.check_template("binance_pay", mc.DEFAULT_TEMPLATES["binance_pay"]) is None
 
 
+class FakeEv:
+    def __init__(self, text, ents=()):
+        self.sender_id = 5
+        self.message = types.SimpleNamespace(raw_text=text, entities=list(ents))
+        self.sent = []
+
+    async def respond(self, text, buttons=None):
+        self.sent.append(text)
+
+
+def test_pe_two_step_add_flow():
+    ce = E.MessageEntityCustomEmoji
+    pe.init({"premium_emojis": Col()}, Col())
+    users = {}
+
+    async def go():
+        st = {"action": "pe_add", "step": "normal"}
+        users[5] = st
+        ev = FakeEv("hello")
+        await pe.handle_text(ev, st, users)
+        assert "no emoji" in ev.sent[0] and st["step"] == "normal"
+        ev = FakeEv("🛒 💰 🛒")                                    # duplicates collapse, order kept
+        await pe.handle_text(ev, st, users)
+        assert st["step"] == "premium" and st["normals"] == ["🛒", "💰"] and "Step 2" in ev.sent[0]
+        ev = FakeEv("✨", [ce(offset=0, length=1, document_id=1)])   # one premium for two normals
+        await pe.handle_text(ev, st, users)
+        assert "exactly 2" in ev.sent[0] and 5 in users
+        ev = FakeEv("plain")
+        await pe.handle_text(ev, st, users)
+        assert "no premium emoji" in ev.sent[0]
+        ev = FakeEv("✨ ⭐", [ce(offset=0, length=1, document_id=11), ce(offset=2, length=1, document_id=22)])
+        await pe.handle_text(ev, st, users)
+        assert "Saved 2" in ev.sent[0] and 5 not in users
+        assert pe._state["map"] == {"🛒": (11, "✨"), "💰": (22, "⭐")}
+        # the shortcut '🛒 <premium>' in the first message still works
+        st2 = {"action": "pe_add", "step": "normal"}
+        ev = FakeEv("✅ 🔥", [ce(offset=2, length=2, document_id=33)])
+        await pe.handle_text(ev, st2, users)
+        assert pe._state["map"]["✅"] == (33, "🔥")
+
+    try:
+        run_sync(go())
+    finally:
+        _reset_pe()
+
+
+def test_listing_design_helpers():
+    assert ui_theme.flag("India") == "🇮🇳" and ui_theme.flag("us") == "🇺🇸" and ui_theme.flag("Narnia") == "🌍"
+    assert ui_theme.nice_country("INDIA") == "India" and ui_theme.nice_country("USA") == "Usa"
+    assert ui_theme.country_button("INDIA", 12) == "🇮🇳 India · 12"
+    assert "🔥" in ui_theme.price_button(55, 2) and "💎" in ui_theme.price_button(55, 9)
+    ui_theme.configure(style="tree")
+    sl = ui_theme.stock_list([("India", 3), ("USA", 9)] + [(f"X{i}", 1) for i in range(20)])
+    assert sl.split("\n")[0].startswith("🇺🇸") and "│ " in sl and "more countries" in sl
+    assert "🇮🇳 India" in ui_theme.country_prices("India", 4)
+    out = ui_theme.buy_countries(sl, 60)
+    assert "Buy Account" in out and "**60** accounts" in out
+    assert "{stock_list}" in mc.DEFAULT_TEMPLATES["buy_countries"]
+    assert mc.check_template("buy_countries", mc.DEFAULT_TEMPLATES["buy_countries"]) is None
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
