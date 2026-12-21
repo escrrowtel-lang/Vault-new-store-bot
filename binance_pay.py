@@ -1,0 +1,547 @@
+"""Binance deposits (USDT) with automatic verification through the Binance API.
+
+Two ways to pay, both verified by the bot itself (no admin click):
+
+  * **Binance Pay** - the user sends USDT to the shop's Binance Pay ID and
+    gives the *Order ID* shown in the Binance app.  Checked against
+    ``GET /sapi/v1/pay/transactions``.
+  * **On-chain**   - the user sends USDT to the shop's deposit address and gives
+    the *TXID*.  Checked against ``GET /sapi/v1/capital/deposit/hisrec``.
+
+Safety rules
+------------
+* Use a **read-only** API key (only "Enable Reading") and restrict it to the
+  VPS IP.  The bot can never move funds with it.
+* The Order ID / TXID is looked up in the shop's OWN Binance history, so a
+  fake id never verifies.
+* One payment can credit ONE deposit only (unique ref, atomic claim).
+* The payment must be made after the deposit was requested, in the right coin,
+  to the right address / network, and be at least the requested USDT amount.
+* The rupee amount is converted at the rate (INR per USDT) fixed when the
+  deposit is created, so a rate change cannot be abused.
+
+.env keys: BINANCE_API_KEY, BINANCE_API_SECRET, and at least one of
+BINANCE_PAY_ID / BINANCE_DEPOSIT_ADDRESS (+ BINANCE_NETWORK, e.g. TRX or BSC).
+Optional: BINANCE_COIN (USDT), BINANCE_USDT_INR (default rate), BINANCE_BASE_URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from urllib.parse import urlencode
+
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
+from telethon import Button
+
+log = logging.getLogger(__name__)
+
+PROVIDER = "binance"
+PENDING = "binance_pending"
+WINDOW_MINUTES = 20
+IST = timezone(timedelta(hours=5, minutes=30))
+PAY_TYPES = {"C2C", "PAY", "C2C_HOLDING"}
+TOLERANCE = Decimal("0.01")      # USDT
+SKEW = timedelta(minutes=1)
+
+
+# ----------------------------------------------------------------------------
+# Config
+# ----------------------------------------------------------------------------
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip() or default
+
+
+def _key() -> str:
+    return _env("BINANCE_API_KEY")
+
+
+def _secret() -> str:
+    return _env("BINANCE_API_SECRET")
+
+
+def pay_id() -> str:
+    return _env("BINANCE_PAY_ID")
+
+
+def address() -> str:
+    return _env("BINANCE_DEPOSIT_ADDRESS")
+
+
+def network() -> str:
+    return _env("BINANCE_NETWORK").upper()
+
+
+def coin() -> str:
+    return _env("BINANCE_COIN", "USDT").upper()
+
+
+def _base() -> str:
+    return _env("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
+
+
+def configured() -> bool:
+    return bool(_key() and _secret() and (pay_id() or address()))
+
+
+# ----------------------------------------------------------------------------
+# Pure helpers (no I/O)
+# ----------------------------------------------------------------------------
+def usdt_for(inr, rate) -> Decimal:
+    """Rupees -> USDT, rounded UP to 2 decimals (never under-charges)."""
+    r = Decimal(str(rate))
+    if r <= 0:
+        raise ValueError("rate must be positive")
+    return (Decimal(str(inr)) / r).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+
+
+def norm_id(raw: str, chain: bool = False) -> str | None:
+    """Clean an Order ID / TXID typed by the user. None when it cannot be one."""
+    val = (raw or "").strip().strip("`").strip()
+    if chain and val.lower().startswith("0x"):
+        pat = r"0x[0-9A-Fa-f]{64}"
+    elif chain:
+        pat = r"[A-Za-z0-9]{20,100}"
+    else:
+        pat = r"[A-Za-z0-9_\-]{8,64}"
+    return val if re.fullmatch(pat, val) else None
+
+
+def sign(query: str, secret: str) -> str:
+    return hmac.new(secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+
+
+def to_ms(dt: datetime) -> int:
+    """Naive IST datetime (the bot's clock) -> epoch milliseconds."""
+    return int(dt.replace(tzinfo=IST).timestamp() * 1000)
+
+
+def from_ms(ms) -> datetime:
+    return datetime.fromtimestamp(int(ms) / 1000, tz=IST).replace(tzinfo=None)
+
+
+def _dec(v) -> Decimal | None:
+    try:
+        return Decimal(str(v))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def match_pay(items: list, order_id: str, dep: dict, want_coin: str) -> tuple[str, dict | None]:
+    """Find an incoming Binance Pay transfer. Returns (status, payment) where status is
+    ok | missing | wrong_coin | too_early | too_low | not_incoming."""
+    for it in items or []:
+        if str(it.get("transactionId")) != order_id:
+            continue
+        amt = _dec(it.get("amount"))
+        if amt is None or amt <= 0 or it.get("orderType") not in PAY_TYPES:
+            return "not_incoming", None
+        if str(it.get("currency", "")).upper() != want_coin:
+            return "wrong_coin", None
+        when = from_ms(it.get("transactionTime", 0))
+        if when < dep["created_at"] - SKEW:
+            return "too_early", None
+        if amt + TOLERANCE < Decimal(str(dep["usdt"])):
+            return "too_low", {"amount": amt}
+        return "ok", {"ref": order_id, "amount": amt, "kind": "pay", "at": when}
+    return "missing", None
+
+
+def match_chain(items: list, txid: str, dep: dict, want_coin: str, want_addr: str, want_net: str) -> tuple[str, dict | None]:
+    """Find an on-chain deposit. status: ok | missing | pending | wrong_coin | wrong_address |
+    wrong_network | too_early | too_low."""
+    for it in items or []:
+        if str(it.get("txId", "")).lower() != txid.lower():
+            continue
+        if str(it.get("coin", "")).upper() != want_coin:
+            return "wrong_coin", None
+        if want_addr and str(it.get("address", "")).lower() != want_addr.lower():
+            return "wrong_address", None
+        if want_net and str(it.get("network", "")).upper() != want_net:
+            return "wrong_network", None
+        if int(it.get("status", 0)) != 1:
+            return "pending", None
+        when = from_ms(it.get("insertTime", 0))
+        if when < dep["created_at"] - SKEW:
+            return "too_early", None
+        amt = _dec(it.get("amount"))
+        if amt is None or amt + TOLERANCE < Decimal(str(dep["usdt"])):
+            return "too_low", {"amount": amt}
+        return "ok", {"ref": str(it["txId"]).lower(), "amount": amt, "kind": "chain", "at": when}
+    return "missing", None
+
+
+REASONS = {
+    "missing": "🕓 Payment not found yet. Binance can take a minute or two - wait a little and send the same ID again.",
+    "pending": "⏳ Your transfer is on the way but not confirmed on the network yet. Send the same TXID again in a few minutes.",
+    "wrong_coin": "❌ This payment is not in {coin}.",
+    "wrong_address": "❌ This transfer did not go to the shop's deposit address.",
+    "wrong_network": "❌ This transfer used a different network than the one shown.",
+    "too_early": "❌ This payment was made before this deposit was requested. Please contact support.",
+    "too_low": "❌ The paid amount is less than the {usdt} {coin} requested. Contact support with your ID.",
+    "not_incoming": "❌ This ID is not an incoming payment to the shop.",
+}
+
+
+# ----------------------------------------------------------------------------
+# Binance API (signed GET)
+# ----------------------------------------------------------------------------
+class BinanceError(Exception):
+    pass
+
+
+def _hint(code, msg: str) -> str:
+    if code in (-2015, -2014):
+        return "API key rejected: wrong key, 'Enable Reading' is off, or this server's IP is not in the key's IP list."
+    if code == -1021:
+        return "Server clock is out of sync - run `sudo timedatectl set-ntp true`."
+    if code == -1022:
+        return "Wrong API secret."
+    return msg
+
+
+async def _api_get(path: str, params: dict) -> object:
+    import aiohttp
+
+    q = dict(params)
+    q["timestamp"] = int(time.time() * 1000)
+    q["recvWindow"] = 10000
+    qs = urlencode(q)
+    url = f"{_base()}{path}?{qs}&signature={sign(qs, _secret())}"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.get(url, headers={"X-MBX-APIKEY": _key()}) as r:
+                data = await r.json(content_type=None)
+    except Exception as exc:  # network problem; never include the URL (it carries the signature)
+        raise BinanceError(f"Cannot reach Binance ({type(exc).__name__}).") from None
+    if isinstance(data, dict) and data.get("code") not in (None, "000000", 0, 200):
+        raise BinanceError(_hint(data.get("code"), str(data.get("msg") or data.get("message"))[:200]))
+    return data
+
+
+async def fetch_pay(start: datetime, end: datetime) -> list:
+    data = await _api_get("/sapi/v1/pay/transactions",
+                          {"startTime": to_ms(start), "endTime": to_ms(end), "limit": 100})
+    return (data or {}).get("data") or []
+
+
+async def fetch_chain(start: datetime, end: datetime) -> list:
+    data = await _api_get("/sapi/v1/capital/deposit/hisrec",
+                          {"coin": coin(), "startTime": to_ms(start), "endTime": to_ms(end), "limit": 1000})
+    return data if isinstance(data, list) else []
+
+
+async def test_connection() -> str:
+    try:
+        now = datetime.now(IST).replace(tzinfo=None)
+        out = []
+        if pay_id():
+            n = len(await fetch_pay(now - timedelta(days=1), now))
+            out.append(f"Pay history OK ({n} items in 24h)")
+        if address():
+            n = len(await fetch_chain(now - timedelta(days=1), now))
+            out.append(f"Deposit history OK ({n} items in 24h)")
+        return "✅ " + " · ".join(out)
+    except BinanceError as exc:
+        return f"❌ {exc}"
+
+
+# ----------------------------------------------------------------------------
+# State / injected dependencies
+# ----------------------------------------------------------------------------
+_c: dict = {}
+
+
+def init(*, payments_col, deposits_col, settings_col, now, credit, notify_admins, render, min_deposit,
+         upi_on, start_upi):
+    """credit(dep, label) -> bot.finalize_deposit_credit; render(key, **kw) -> awaitable str;
+    upi_on() -> awaitable bool; start_upi(event, user_id, amount) -> awaitable."""
+    _c.update(payments=payments_col, deposits=deposits_col, settings=settings_col, now=now, credit=credit,
+              notify=notify_admins, render=render, min_deposit=min_deposit, upi_on=upi_on, start_upi=start_upi)
+
+
+async def ensure_indexes() -> None:
+    await _c["payments"].create_index("ref", unique=True)
+
+
+async def _setting(key: str):
+    row = await _c["settings"].find_one({"key": key})
+    return row.get("value") if row else None
+
+
+async def _set(key: str, value) -> None:
+    await _c["settings"].update_one({"key": key}, {"$set": {"value": value, "updated_at": _c["now"]()}}, upsert=True)
+
+
+async def is_enabled() -> bool:
+    return str(await _setting("binance_enabled")) == "1"
+
+
+async def set_enabled(on: bool) -> None:
+    await _set("binance_enabled", "1" if on else "0")
+
+
+async def get_rate() -> Decimal | None:
+    for raw in (await _setting("binance_rate"), os.getenv("BINANCE_USDT_INR")):
+        d = _dec(raw) if raw not in (None, "") else None
+        if d and d > 0:
+            return d
+    return None
+
+
+async def set_rate(value: str) -> str | None:
+    """Returns an error text, or None when saved."""
+    d = _dec((value or "").strip())
+    if d is None or d < 1 or d > 1000:
+        return "❌ Send the price of 1 USDT in rupees, e.g. `92.5`."
+    await _set("binance_rate", str(d.normalize()))
+    return None
+
+
+async def is_on() -> bool:
+    return configured() and await is_enabled() and await get_rate() is not None
+
+
+# ----------------------------------------------------------------------------
+# Deposits
+# ----------------------------------------------------------------------------
+async def start_deposit(user_id: int, amount: float) -> dict:
+    rate = await get_rate()
+    now = _c["now"]()
+    await _c["deposits"].update_many(
+        {"user_id": user_id, "provider": PROVIDER, "status": PENDING}, {"$set": {"status": "expired"}})
+    usdt = usdt_for(amount, rate)
+    doc = {"user_id": user_id, "amount": round(float(amount), 2), "provider": PROVIDER, "status": PENDING,
+           "provider_ref": None, "rate": str(rate), "usdt": str(usdt), "created_at": now,
+           "expires_at": now + timedelta(minutes=WINDOW_MINUTES)}
+    res = await _c["deposits"].insert_one(doc)
+    doc["_id"] = res.inserted_id
+    return doc
+
+
+async def _credit(dep_id, ref: str) -> str:
+    claim = await _c["payments"].update_one({"ref": ref, "used_deposit_id": None}, {"$set": {"used_deposit_id": str(dep_id)}})
+    if claim.modified_count != 1:
+        return "payment_already_used"
+    dep = await _c["deposits"].find_one_and_update(
+        {"_id": dep_id, "status": PENDING},
+        {"$set": {"status": "approved", "approved_at": _c["now"](), "approved_via": PROVIDER, "txn_id": ref}})
+    if dep is None:
+        await _c["payments"].update_one({"ref": ref, "used_deposit_id": str(dep_id)}, {"$set": {"used_deposit_id": None}})
+        return "deposit_not_waiting"
+    dep = dict(dep)
+    dep.update({"status": "approved", "txn_id": ref})
+    await _c["credit"](dep, "Binance (auto)")
+    return "credited"
+
+
+async def submit(user_id: int, dep_id: str, raw: str, kind: str) -> str:
+    """The user sent an Order ID (kind='pay') or TXID (kind='chain'). Returns the reply text."""
+    chain = kind == "chain"
+    val = norm_id(raw, chain=chain)
+    if not val:
+        return ("❌ That does not look like a TXID. Copy it exactly from the Binance app." if chain
+                else "❌ That does not look like an Order ID. Copy it exactly from the payment details in Binance.")
+    try:
+        oid = ObjectId(dep_id)
+    except Exception:
+        return "❌ Deposit not found or already processed."
+    now = _c["now"]()
+    dep = await _c["deposits"].find_one({"_id": oid, "user_id": user_id, "provider": PROVIDER})
+    if dep is None or dep.get("status") != PENDING:
+        return "❌ Deposit not found or already processed."
+    if dep["expires_at"] < now:
+        await _c["deposits"].update_one({"_id": oid, "status": PENDING}, {"$set": {"status": "expired"}})
+        return f"⌛ Time is over ({WINDOW_MINUTES} minutes). This deposit has expired - please start a new one."
+    ref_key = f"bn:{val.lower() if chain else val}"
+    try:
+        await _c["deposits"].update_one({"_id": oid, "status": PENDING}, {"$set": {"provider_ref": ref_key}})
+    except DuplicateKeyError:
+        return "❌ This ID was already used for another deposit."
+
+    start = dep["created_at"] - timedelta(minutes=5)
+    try:
+        items = await (fetch_chain if chain else fetch_pay)(start, now + timedelta(minutes=5))
+    except BinanceError as exc:
+        log.warning("Binance lookup failed: %s", exc)
+        await _c["notify"](f"⚠️ Binance lookup failed: {exc}")
+        return "⚠️ Could not reach Binance right now. Please try again in a minute."
+    if chain:
+        status, pay = match_chain(items, val, dep, coin(), address(), network())
+    else:
+        status, pay = match_pay(items, val, dep, coin())
+    if status != "ok":
+        # let the same user retry with the same id (or another one)
+        await _c["deposits"].update_one({"_id": oid, "status": PENDING}, {"$set": {"provider_ref": None}})
+        return REASONS[status].format(coin=coin(), usdt=dep["usdt"])
+    try:
+        await _c["payments"].insert_one({"ref": pay["ref"], "kind": pay["kind"], "amount": str(pay["amount"]),
+                                         "paid_at": pay["at"], "created_at": now, "used_deposit_id": None})
+    except DuplicateKeyError:
+        pass
+    outcome = await _credit(oid, pay["ref"])
+    if outcome != "credited":
+        return f"❌ Not credited ({outcome.replace('_', ' ')})."
+    extra = pay["amount"] - Decimal(str(dep["usdt"]))
+    if extra > Decimal("0.5"):
+        await _c["notify"](f"ℹ️ User `{user_id}` paid {pay['amount']} {coin()} for a {dep['usdt']} {coin()} deposit "
+                           f"(ref `{pay['ref']}`). Credited ₹{dep['amount']} only - check if a refund is due.")
+    return "✅ Payment verified and credited."
+
+
+# ----------------------------------------------------------------------------
+# Telegram UI
+# ----------------------------------------------------------------------------
+def _methods_text() -> str:
+    lines = []
+    if pay_id():
+        lines.append(f"⚡ **Binance Pay ID** · `{pay_id()}`")
+    if address():
+        net = network()
+        lines.append(f"⛓️ **{net or 'Network'} address** · `{address()}`")
+    from ui_theme import STYLE
+    return ("\n│ " if STYLE == "tree" else "\n").join(lines)
+
+
+async def _show_instructions(event, user_id: int, amount: float) -> None:
+    dep = await start_deposit(user_id, amount)
+    text = await _c["render"]("binance_pay", amount=f"{round(float(amount), 2):g}", usdt=dep["usdt"],
+                              rate=dep["rate"], coin=coin(), methods=_methods_text(), minutes=str(WINDOW_MINUTES))
+    rows = []
+    if pay_id():
+        rows.append([Button.inline("⚡ I paid via Binance Pay", f"bnb_pay_{dep['_id']}".encode(), style="success")])
+    if address():
+        rows.append([Button.inline("⛓️ I paid on-chain", f"bnb_chain_{dep['_id']}".encode(), style="success")])
+    rows.append([Button.inline("📸 Pay with screenshot instead", f"bnb_manual_{dep['_id']}".encode(), style="primary")])
+    rows.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
+    await event.respond(text, buttons=rows)
+
+
+async def start_flow(event, user_id: int, amount: float) -> None:
+    """Called after the user typed a deposit amount and at least one instant method is on."""
+    upi, bn = await _c["upi_on"](), await is_on()
+    if upi and bn:
+        amt = f"{round(float(amount), 2):g}"
+        usdt = usdt_for(amount, await get_rate())
+        await event.respond(
+            f"💳 **Choose how to pay ₹{amt}**\n\n"
+            f"⚡ **Instant UPI** · pay ₹{amt} in any UPI app\n"
+            f"🪙 **Binance** · pay about {usdt} {coin()}",
+            buttons=[[Button.inline("⚡ Instant UPI", f"bnb_upi_{amt}".encode(), style="primary"),
+                      Button.inline("🪙 Binance", f"bnb_go_{amt}".encode(), style="success")],
+                     [Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
+    elif bn:
+        await _show_instructions(event, user_id, amount)
+    else:
+        await _c["start_upi"](event, user_id, amount)
+
+
+async def handle_txn_text(event, user_states: dict) -> None:
+    user_id = event.sender_id
+    state = user_states.pop(user_id, None) or {}
+    if not state.get("dep_id"):
+        return await event.respond("❌ Session expired. Start the deposit again.")
+    result = await submit(user_id, state["dep_id"], event.message.text or "", state.get("kind", "pay"))
+    await event.respond(result, buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
+
+
+async def handle_rate_text(event, user_states: dict) -> None:
+    user_states.pop(event.sender_id, None)
+    err = await set_rate(event.message.text or "")
+    await event.respond(err or "✅ Rate saved.", buttons=[[Button.inline("🔙 Binance panel", b"bnb_admin", style="primary")]])
+
+
+async def _admin_home_text() -> tuple[str, list]:
+    enabled, rate = await is_enabled(), await get_rate()
+    lines = [
+        "🪙 **Binance Deposits**", "━━━━━━━━━━━━━━━━━━━━",
+        f"▸ **Status** · {'🟢 ON' if enabled else '🔴 OFF'}",
+        f"▸ **API key** · {'✅ set' if _key() and _secret() else '❌ missing in .env'}",
+        f"▸ **Pay ID** · {'`' + pay_id() + '`' if pay_id() else '— (optional)'}",
+        f"▸ **Deposit address** · {'`' + address() + '`' if address() else '— (optional)'}  {network()}",
+        f"▸ **Rate** · {'₹' + format(rate, 'f') + ' per ' + coin() if rate else '❌ not set'}",
+        f"▸ **Payment window** · {WINDOW_MINUTES} min", "━━━━━━━━━━━━━━━━━━━━",
+        "__Users pay in USDT, send the Order ID / TXID, and the balance is added automatically.__",
+    ]
+    return "\n".join(lines), [
+        [Button.inline("🔴 Turn OFF" if enabled else "🟢 Turn ON", b"bnb_admin_toggle",
+                       style="danger" if enabled else "success")],
+        [Button.inline("💱 Set rate", b"bnb_admin_rate", style="primary"),
+         Button.inline("🔌 Test API", b"bnb_admin_test", style="primary")],
+        [Button.inline("🔙 Back", b"admin_cat_finance", style="primary")],
+    ]
+
+
+async def handle_callback(event, data: str, user_id: int, user_states: dict, is_admin, start_manual_deposit) -> None:
+    """Handles every callback starting with 'bnb_'."""
+    from telethon.errors import MessageNotModifiedError
+
+    if data.startswith("bnb_admin"):
+        if not await is_admin(user_id):
+            return await event.answer("❌ Unauthorized", alert=True)
+        if data == "bnb_admin_toggle":
+            await set_enabled(not await is_enabled())
+        elif data == "bnb_admin_rate":
+            user_states[user_id] = {"action": "bnb_rate"}
+            await event.respond("💱 Send the price of **1 USDT in rupees** (e.g. `92.5`).",
+                                buttons=[[Button.inline("❌ Cancel", b"bnb_admin", style="danger")]])
+            return await event.answer()
+        elif data == "bnb_admin_test":
+            await event.answer("Checking Binance…")
+            return await event.respond(f"🔌 **Binance test**\n{(await test_connection())[:900]}")
+        user_states.pop(user_id, None)
+        text, buttons = await _admin_home_text()
+        try:
+            await event.edit(text, buttons=buttons)
+        except MessageNotModifiedError:
+            pass
+        return await event.answer()
+
+    def amount_of(prefix: str):
+        try:
+            amt = float(data[len(prefix):])
+        except ValueError:
+            return None
+        return amt if amt >= _c["min_deposit"]() else None
+
+    if data.startswith("bnb_upi_") or data.startswith("bnb_go_"):
+        prefix = "bnb_upi_" if data.startswith("bnb_upi_") else "bnb_go_"
+        amt = amount_of(prefix)
+        if amt is None:
+            return await event.answer("Start the deposit again.", alert=True)
+        await event.answer()
+        if prefix == "bnb_go_":
+            if not await is_on():
+                return await event.respond("⚠️ Binance deposits are switched off right now.")
+            return await _show_instructions(event, user_id, amt)
+        return await _c["start_upi"](event, user_id, amt)
+
+    for kind, prefix, ask in (
+        ("pay", "bnb_pay_", "🔑 Send the **Order ID** from your Binance Pay payment details."),
+        ("chain", "bnb_chain_", "🔑 Send the **TXID** (transaction hash) of your transfer."),
+    ):
+        if data.startswith(prefix):
+            user_states[user_id] = {"action": "bnb_txn", "dep_id": data[len(prefix):], "kind": kind}
+            await event.respond(ask, buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
+            return await event.answer()
+
+    if data.startswith("bnb_manual_"):
+        try:
+            oid = ObjectId(data[len("bnb_manual_"):])
+        except Exception:
+            return await event.answer("Not found.", alert=True)
+        dep = await _c["deposits"].find_one_and_update(
+            {"_id": oid, "user_id": user_id, "provider": PROVIDER, "status": PENDING},
+            {"$set": {"status": "cancelled_by_user"}})
+        if dep is None:
+            return await event.answer("This payment is not open anymore.", alert=True)
+        await event.answer()
+        await start_manual_deposit(event, user_id, dep["amount"])

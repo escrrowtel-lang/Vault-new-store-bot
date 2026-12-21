@@ -22,6 +22,7 @@
 | 🩺 **Session health checks** | Every session is verified before sale; post-purchase warranty replacement is built in. |
 | 💳 **Wallet & UPI deposits** | Balance, UPI deposits with proof, withdrawals. |
 | 🎁 **Referrals** | Configurable bonus percentage and cap. |
+| 🪙 **Binance deposits** | USDT via Binance Pay Order ID or on-chain TXID, verified through the Binance API (read-only key), rate set by admin, 20 min window. |
 | ⚡ **Instant UPI** | Gmail-verified UPI deposits: user pays the exact amount, sends the UTR, balance is added automatically (10 min window). |
 | 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
 | ✨ **Premium emoji** | Map any normal emoji to a Telegram Premium emoji once; it is used everywhere in the bot (messages and button icons). Per-button premium icons too. |
@@ -60,6 +61,14 @@ python bot.py
 | `MONGO_URL` | `mongodb://localhost:27017` or an Atlas URI |
 | `ADMIN_IDS` | Comma-separated Telegram user IDs |
 | `SESSION_ENC_KEY` | Encryption key for the database. Generate with `python secure_store.py genkey` |
+
+### Binance deposits (optional)
+
+1. Binance → API Management → create a key with **only "Enable Reading"** and restrict it to the VPS IP.
+2. Put `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `BINANCE_PAY_ID` and/or `BINANCE_DEPOSIT_ADDRESS` + `BINANCE_NETWORK` in `.env`.
+3. Admin → Finance → **🪙 Binance Deposits**: *Set rate* (rupees per 1 USDT), *Test API*, then *Turn ON*.
+
+The user pays in USDT and sends the Order ID (Binance Pay) or TXID (on-chain); the bot finds it in your own Binance history and credits the balance once. The rate is locked when the deposit starts.
 
 ### Instant UPI (optional)
 
@@ -132,6 +141,7 @@ bot.py              main bot (handlers, admin panel, payments)
 account_manager.py  Telethon session monitoring & OTP forwarding
 secure_store.py     encryption of sessions / 2FA passwords in MongoDB
 upi_mail.py         Gmail-verified instant UPI deposits
+binance_pay.py      Binance (Pay / on-chain USDT) deposits verified by API
 menu_config.py      editable buttons & message texts (MongoDB)
 menu_admin.py       admin UI for Messages & Buttons
 premium_emoji.py    premium emoji mapping, button icons, divider/bullet theme

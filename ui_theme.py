@@ -264,6 +264,46 @@ def pending_deposit(amount, txn_id, submitted) -> str:
     )
 
 
+def steps(active: int = 0, labels=("Pay", "Verify", "Credited")) -> str:
+    """Little progress tracker: ◉ Pay ─ ○ Verify ─ ○ Credited  (active = index of the current step)."""
+    return " ─ ".join(f"{'●' if i < active else '◉' if i == active else '○'} {name}" for i, name in enumerate(labels))
+
+
+def binance_pay(amount, usdt, rate, coin, methods, minutes) -> str:
+    return render(
+        "Binance Deposit",
+        [
+            _text(steps(0)),
+            GAP,
+            _row("Deposit", f"₹{amount}"),
+            _row("Send exactly", f"`{usdt} {coin}`"),
+            _row("Rate", f"₹{rate} / {coin}"),
+            _row("Time limit", f"{minutes} minutes"),
+            GAP,
+            _text(methods),
+            GAP,
+            _text("1️⃣ Send **at least** the amount above."),
+            _text("2️⃣ Tap the button below and send your **Order ID / TXID**."),
+        ],
+        footer="✅ Verified by the bot automatically - no waiting for an admin.",
+        icon="🪙",
+    )
+
+
+def receipt(amount, via, ref, balance=None) -> str:
+    rows = [("Amount", f"`{money(amount)}`"), ("Method", via)]
+    if ref:
+        rows.append(("Reference", f"`{ref}`"))
+    if balance is not None:
+        rows.append(("New balance", f"`{money(balance)}`"))
+    return render(
+        "Deposit Successful",
+        [_text(steps(3)), GAP] + [_row(a, b) for a, b in rows],
+        footer="__Thank you! Your balance is ready to use.__",
+        icon="✅",
+    )
+
+
 def otp_message(phone: str, otp: str, received_at: str, twofa_password: str | None = None) -> str:
     rows = [
         ("Phone", f"`{phone}`"),

@@ -44,9 +44,11 @@ TEMPLATE_FIELDS = {
     "balance": {"balance"},
     "deposit_prompt": {"min_deposit"},
     "instant_upi_pay": {"amount", "upi_id", "minutes"},
+    "binance_pay": {"amount", "usdt", "rate", "coin", "methods", "minutes"},
 }
 SAMPLE = {"display_name": "OTP Shop Bot", "balance": "250", "min_deposit": "10",
-          "amount": "100", "upi_id": "name@bank", "minutes": "10"}
+          "amount": "100", "upi_id": "name@bank", "minutes": "10",
+          "usdt": "1.09", "rate": "92", "coin": "USDT", "methods": "Binance Pay ID · `123456`"}
 
 _DEFAULT_BUILDERS = {
     "welcome": lambda: ui_theme.welcome("{display_name}"),
@@ -56,6 +58,7 @@ _DEFAULT_BUILDERS = {
     "balance": lambda: ui_theme.balance("{balance}"),
     "deposit_prompt": lambda: ui_theme.deposit_prompt("{min_deposit}"),
     "instant_upi_pay": lambda: ui_theme.instant_upi_pay("{amount}", "{upi_id}", "{minutes}"),
+    "binance_pay": lambda: ui_theme.binance_pay("{amount}", "{usdt}", "{rate}", "{coin}", "{methods}", "{minutes}"),
 }
 
 
@@ -76,7 +79,7 @@ DEFAULT_TEMPLATES = _Defaults()
 TEMPLATE_TITLES = {
     "welcome": "Welcome screen", "main_menu": "Main menu title", "join_required": "Join channels prompt",
     "buy_countries": "Buy: choose country", "balance": "My balance", "deposit_prompt": "Deposit: ask amount",
-    "instant_upi_pay": "Instant UPI instructions",
+    "instant_upi_pay": "Instant UPI instructions", "binance_pay": "Binance deposit instructions",
 }
 
 _cols: dict = {}

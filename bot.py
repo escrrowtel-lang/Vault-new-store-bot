@@ -36,6 +36,7 @@ import ui_theme
 import menu_config
 import menu_admin
 import upi_mail
+import binance_pay
 import premium_emoji
 
 # ---------- .env LOAD ----------
@@ -1562,6 +1563,11 @@ async def callback_handler(event):
             await upi_mail.handle_callback(event, data, user_id, user_states, is_admin, start_manual_deposit)
             return
 
+        # ---------- BINANCE (API verified) ----------
+        if data.startswith("bnb_"):
+            await binance_pay.handle_callback(event, data, user_id, user_states, is_admin, start_manual_deposit)
+            return
+
         # ---------- CUSTOM MENU BUTTONS ----------
         if data.startswith("cbtn_"):
             text = await menu_config.custom_text(data[len("cbtn_"):])
@@ -2395,6 +2401,7 @@ async def callback_handler(event):
                 [Button.inline("💲 Set Price", b"admin_setprice", style="primary")],
                 [Button.inline("🏦 Set UPI ID", b"admin_set_upi", style="primary")],
                 [Button.inline("⚡ Instant UPI (Email)", b"upim_admin", style="success")],
+                [Button.inline("🪙 Binance Deposits", b"bnb_admin", style="success")],
                 [Button.inline("🕒 Pending Deposits", b"admin_deposits", style="primary")],
                 [Button.inline("📜 Transaction History", b"admin_transactions", style="primary")],
                 [Button.inline("📜 Withdrawal History", b"admin_withdrawals", style="primary")],
@@ -3627,7 +3634,12 @@ async def finalize_deposit_credit(deposit: dict, approver_label: str,
     try:
         await ctx()['client'].send_message(
             user_id_dep,
-            f"✅ **Deposit Approved!**\n💰 ₹{amount} added to your balance."
+            ui_theme.receipt(
+                amount,
+                {"upi_mail": "Instant UPI", "binance": "Binance"}.get(deposit.get("provider"), "Manual deposit"),
+                deposit.get("txn_id"),
+                (user_doc or {}).get("balance"),
+            )
         )
     except Exception:
         pass
@@ -3712,9 +3724,9 @@ async def process_deposit_step(event):
             return
 
         state["amount"] = amount
-        if await upi_mail.is_on():
+        if await upi_mail.is_on() or await binance_pay.is_on():
             state["step"] = "upim_choice"
-            await upi_mail.start_flow(event, user_id, amount)
+            await binance_pay.start_flow(event, user_id, amount)
             return
         await start_manual_deposit(event, user_id, amount)
         return
@@ -3912,6 +3924,11 @@ async def handle_message(event):
         await process_deposit_step(event)
     elif action == "upim_txn":
         await upi_mail.handle_txn_text(event, user_states)
+    elif action == "bnb_txn":
+        await binance_pay.handle_txn_text(event, user_states)
+    elif action == "bnb_rate":
+        if await is_admin(user_id):
+            await binance_pay.handle_rate_text(event, user_states)
     elif action and action.startswith("mc_"):
         if await is_admin(user_id):
             await menu_admin.handle_text(event, state, user_states)
@@ -4665,6 +4682,13 @@ async def main():
     )
     await upi_mail.ensure_indexes()
     asyncio.create_task(upi_mail.poller())
+    binance_pay.init(
+        payments_col=db["binance_payments"], deposits_col=deposits_col._col, settings_col=settings_col._col,
+        now=now_ist, credit=lambda dep, label: finalize_deposit_credit(dep, approver_label=label),
+        notify_admins=_notify_admins, render=menu_config.render, min_deposit=lambda: MIN_DEPOSIT,
+        upi_on=upi_mail.is_on, start_upi=upi_mail.start_flow,
+    )
+    await binance_pay.ensure_indexes()
 
     global acc_mgr
     acc_mgr = AccountManager(

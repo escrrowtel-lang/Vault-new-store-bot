@@ -99,6 +99,7 @@ import menu_config as mc  # noqa: E402
 import premium_emoji as pe  # noqa: E402
 import ui_theme  # noqa: E402
 import upi_mail as um  # noqa: E402
+import binance_pay as bp  # noqa: E402
 
 
 # ---------------- fake mongo ----------------
@@ -618,6 +619,147 @@ def test_tree_layout_default():
     ui_theme.configure(style="bogus")
     assert ui_theme.STYLE == "tree"
     assert "╭─" in ui_theme.welcome("X") and "{" not in ui_theme.otp_message("+1", "1", "t")
+
+
+# ---------------- binance ----------------
+class BEnv:
+    def __init__(self):
+        os.environ.update(BINANCE_API_KEY="k", BINANCE_API_SECRET="s", BINANCE_PAY_ID="111222",
+                          BINANCE_DEPOSIT_ADDRESS="TAddr123", BINANCE_NETWORK="trx", BINANCE_USDT_INR="92")
+        self.t = datetime(2026, 12, 21, 12, 0, 0)
+        self.payments, self.deposits, self.settings = Col(), Col(), Col()
+        self.credited, self.notes, self.pay, self.chain = [], [], [], []
+
+        async def credit(dep, label):
+            self.credited.append((dep["user_id"], dep["amount"], dep["txn_id"], label))
+
+        async def notify(text):
+            self.notes.append(text)
+
+        async def render(key, **kw):
+            return key
+
+        async def upi_on():
+            return False
+
+        async def start_upi(*a):
+            return None
+
+        async def fp(start, end):
+            return self.pay
+
+        async def fc(start, end):
+            return self.chain
+
+        bp.init(payments_col=self.payments, deposits_col=self.deposits, settings_col=self.settings,
+                now=lambda: self.t, credit=credit, notify_admins=notify, render=render, min_deposit=lambda: 10,
+                upi_on=upi_on, start_upi=start_upi)
+        bp.fetch_pay, bp.fetch_chain = fp, fc
+        run_sync(bp.ensure_indexes())
+        run_sync(bp.set_enabled(True))
+
+    def pay_item(self, oid, amount="1.09", cur="USDT", typ="C2C", dt=30):
+        return {"orderType": typ, "transactionId": oid, "transactionTime": bp.to_ms(self.t + timedelta(seconds=dt)),
+                "amount": amount, "currency": cur}
+
+    def chain_item(self, txid, amount="1.09", addr="TAddr123", net="TRX", status=1, dt=30):
+        return {"txId": txid, "coin": "USDT", "amount": amount, "address": addr, "network": net, "status": status,
+                "insertTime": bp.to_ms(self.t + timedelta(seconds=dt))}
+
+
+def test_binance_helpers():
+    assert bp.usdt_for(100, 92) == Decimal("1.09") and bp.usdt_for(92, 92) == Decimal("1.00")
+    assert bp.norm_id(" `M_P_71505104267788288` ") == "M_P_71505104267788288" and bp.norm_id("abc") is None
+    assert bp.norm_id("0x" + "ab" * 32, chain=True) and bp.norm_id("12", chain=True) is None
+    # official Binance docs example for HMAC SHA256 signing
+    q = "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559"
+    assert bp.sign(q, "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j") == \
+        "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71"
+    t = datetime(2026, 12, 21, 12, 0, 0)
+    assert bp.from_ms(bp.to_ms(t)) == t
+
+
+def test_binance_pay_flow_credits_once():
+    e = BEnv()
+
+    async def go():
+        d = await bp.start_deposit(1, 100)
+        assert d["usdt"] == "1.09" and d["rate"] == "92"
+        did = str(d["_id"])
+        assert "not found yet" in await bp.submit(1, did, "ORDER000001", "pay")      # not in history yet
+        e.pay = [e.pay_item("ORDER000001")]
+        assert "credited" in await bp.submit(1, did, "ORDER000001", "pay")
+        assert e.credited == [(1, 100.0, "ORDER000001", "Binance (auto)")]
+        assert "already processed" in (await bp.submit(1, did, "ORDER000001", "pay")).lower()
+        d2 = await bp.start_deposit(2, 100)                                          # same order id, other user
+        assert "already used" in await bp.submit(2, str(d2["_id"]), "ORDER000001", "pay")
+        assert len(e.credited) == 1
+
+    run_sync(go())
+
+
+def test_binance_pay_rejections():
+    e = BEnv()
+
+    async def go():
+        for item, word in [(e.pay_item("ORD00000001", cur="BNB"), "not in"),
+                           (e.pay_item("ORD00000002", dt=-3600), "before this deposit"),
+                           (e.pay_item("ORD00000003", amount="0.5"), "less than"),
+                           (e.pay_item("ORD00000004", amount="-1.09"), "not an incoming"),
+                           (e.pay_item("ORD00000005", typ="CRYPTO_BOX_RF"), "not an incoming")]:
+            d = await bp.start_deposit(1, 100)
+            e.pay = [item]
+            assert word in await bp.submit(1, str(d["_id"]), item["transactionId"], "pay"), item
+        assert e.credited == []
+
+    run_sync(go())
+
+
+def test_binance_chain_flow():
+    e = BEnv()
+    tx = "a" * 40
+
+    async def go():
+        d = await bp.start_deposit(1, 100)
+        did = str(d["_id"])
+        e.chain = [e.chain_item(tx, status=0)]
+        assert "not confirmed" in await bp.submit(1, did, tx, "chain")
+        e.chain = [e.chain_item(tx, addr="Other")]
+        assert "deposit address" in await bp.submit(1, did, tx, "chain")
+        e.chain = [e.chain_item(tx, net="BSC")]
+        assert "different network" in await bp.submit(1, did, tx, "chain")
+        e.chain = [e.chain_item(tx)]
+        assert "credited" in await bp.submit(1, did, tx.upper(), "chain")             # TXID is case-insensitive
+        assert len(e.credited) == 1
+
+    run_sync(go())
+
+
+def test_binance_expiry_rate_and_overpay():
+    e = BEnv()
+
+    async def go():
+        assert await bp.set_rate("abc") and await bp.set_rate("0") and await bp.set_rate("5000")
+        assert await bp.set_rate("95.5") is None and await bp.get_rate() == Decimal("95.5")
+        d = await bp.start_deposit(1, 100)
+        assert d["rate"] == "95.5" and d["usdt"] == "1.05"                            # rate locked into the deposit
+        e.t += timedelta(minutes=25)
+        assert "expired" in await bp.submit(1, str(d["_id"]), "ORDER000009", "pay")
+        e.t = datetime(2026, 12, 21, 12, 0, 0)
+        d = await bp.start_deposit(1, 100)
+        e.pay = [e.pay_item("ORDER000010", amount="5")]
+        assert "credited" in await bp.submit(1, str(d["_id"]), "ORDER000010", "pay")
+        assert any("Credited ₹100.0 only" in n for n in e.notes)                      # admin warned about overpay
+
+    run_sync(go())
+
+
+def test_binance_ui_templates():
+    out = ui_theme.binance_pay("100", "1.09", "92", "USDT", "m", "20")
+    assert "Binance Deposit" in out and "1.09 USDT" in out and "◉ Pay" in out
+    r = ui_theme.receipt(100, "Binance", "ORD1", 350)
+    assert "Deposit Successful" in r and "● Pay ─ ● Verify ─ ● Credited" in r and "₹350" in r
+    assert mc.check_template("binance_pay", mc.DEFAULT_TEMPLATES["binance_pay"]) is None
 
 
 if __name__ == "__main__":
