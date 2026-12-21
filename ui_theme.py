@@ -7,7 +7,28 @@ Telegram, so a message can be restyled without touching bot logic.
 
 from __future__ import annotations
 
-LINE = "━━━━━━━━━━━━━━━━━━━━"
+DIVIDERS = {
+    "classic": "━━━━━━━━━━━━━━━━━━━━",
+    "double": "════════════════════",
+    "dots": "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+    "stars": "✦ ✦ ✦ ✦ ✦ ✦ ✦ ✦ ✦ ✦",
+    "diamonds": "◆◇◆◇◆◇◆◇◆◇◆◇◆◇◆◇◆◇",
+    "gold": "⟡──────✦──────⟡",
+    "wave": "﹏﹏﹏﹏﹏﹏﹏﹏﹏﹏",
+    "sparkle": "·:*¨¨*:·.·:*¨¨*:·.·:*",
+}
+BULLETS = ["▸", "✦", "➤", "❖", "◈", "✧", "•", "»"]
+LINE = DIVIDERS["classic"]
+BULLET = BULLETS[0]
+
+
+def configure(divider: str | None = None, bullet: str | None = None) -> None:
+    """Change the divider line / bullet used by every card (names from DIVIDERS / BULLETS)."""
+    global LINE, BULLET
+    if divider in DIVIDERS:
+        LINE = DIVIDERS[divider]
+    if bullet in BULLETS:
+        BULLET = bullet
 
 
 def money(amount) -> str:
@@ -21,10 +42,10 @@ def money(amount) -> str:
 
 
 def card(title: str, rows=None, footer: str | None = None, icon: str = "💎") -> str:
-    """Title, divider, ▸ label · value rows, optional footer."""
+    """Title, divider, bullet label · value rows, optional footer."""
     out = [f"{icon} **{title}**", LINE]
     for label, value in rows or []:
-        out.append(f"▸ **{label}** · {value}")
+        out.append(f"{BULLET} **{label}** · {value}")
     if footer:
         out += [LINE, footer]
     return "\n".join(out)
@@ -81,9 +102,9 @@ def confirm_purchase(country: str, price, stock: int) -> str:
     return (
         "🧾 **Confirm Your Order**\n"
         f"{LINE}\n"
-        f"▸ **Country** · {country}\n"
-        f"▸ **Price** · {money(price)}\n"
-        f"▸ **In stock** · `{stock}`\n"
+        f"{BULLET} **Country** · {country}\n"
+        f"{BULLET} **Price** · {money(price)}\n"
+        f"{BULLET} **In stock** · `{stock}`\n"
         f"{LINE}\n"
         "✔️ Once you confirm, the number is **reserved** for you.\n"
         "💰 The amount is deducted only when you **successfully receive the login code**.\n"
@@ -139,9 +160,9 @@ def referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_
         f"🎁 **Bonus** · {percent}% of your referral's **first deposit** (up to {money(max_bonus)})\n"
         f"{LINE}\n"
         "📊 **Your stats**\n"
-        f"▸ Invited · **{invited}**\n"
-        f"▸ Bonus paid · **{paid}**\n"
-        f"▸ Total earned · **{money(earned)}**\n"
+        f"{BULLET} Invited · **{invited}**\n"
+        f"{BULLET} Bonus paid · **{paid}**\n"
+        f"{BULLET} Total earned · **{money(earned)}**\n"
         f"{LINE}\n"
         f"💸 **Withdrawable** · {money(withdrawable)}\n"
         f"📏 **Minimum withdrawal** · {money(min_wd)}\n\n"
@@ -154,7 +175,7 @@ def deposit_prompt(min_deposit) -> str:
         "💳 **Add Funds**\n"
         f"{LINE}\n"
         "💵 Send the amount you want to add.\n"
-        f"▸ **Minimum** · ₹{min_deposit}"
+        f"{BULLET} **Minimum** · ₹{min_deposit}"
     )
 
 
@@ -162,9 +183,9 @@ def instant_upi_pay(amount, upi_id, minutes) -> str:
     return (
         "⚡ **Instant UPI**\n"
         f"{LINE}\n"
-        f"▸ **Pay exactly** · ₹{amount}\n"
-        f"▸ **UPI ID** · `{upi_id}`\n"
-        f"▸ **Time limit** · {minutes} minutes\n"
+        f"{BULLET} **Pay exactly** · ₹{amount}\n"
+        f"{BULLET} **UPI ID** · `{upi_id}`\n"
+        f"{BULLET} **Time limit** · {minutes} minutes\n"
         f"{LINE}\n"
         "1️⃣ Pay the exact amount in any UPI app.\n"
         "2️⃣ Tap **I've paid** and send your UTR.\n"

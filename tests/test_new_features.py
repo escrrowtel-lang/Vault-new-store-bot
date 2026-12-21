@@ -52,21 +52,43 @@ except ImportError:
     class DuplicateKeyError(Exception):
         pass
 
+    class _Btn:
+        def __init__(self, text, data, kw):
+            self.text, self.data, self.kw = text, data, kw
+            self.style = kw.get("style")
+
     class Button:
         @staticmethod
         def inline(text, data, **kw):
-            return ("inline", text, data, kw)
+            return _Btn(text, data, kw)
 
         @staticmethod
         def url(text, url, **kw):
-            return ("url", text, url, kw)
+            return _Btn(text, url, kw)
+
+    class _Ent:
+        def __init__(self, offset=0, length=0, **kw):
+            self.offset, self.length = offset, length
+            self.__dict__.update(kw)
+
+    class KeyboardButtonStyle:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+            self.icon = kw.get("icon")
+
+    tl_types = types.ModuleType("telethon.types")
+    for _name in ("MessageEntityCode", "MessageEntityPre", "MessageEntityCustomEmoji", "MessageEntityUrl",
+                  "MessageEntityMention", "MessageEntityBotCommand", "MessageEntityBold"):
+        setattr(tl_types, _name, type(_name, (_Ent,), {}))
+    tl_types.KeyboardButtonStyle = KeyboardButtonStyle
 
     mods = {"bson": types.ModuleType("bson"), "pymongo": types.ModuleType("pymongo"),
             "pymongo.errors": types.ModuleType("pymongo.errors"), "telethon": types.ModuleType("telethon"),
-            "telethon.errors": types.ModuleType("telethon.errors")}
+            "telethon.errors": types.ModuleType("telethon.errors"), "telethon.types": tl_types}
     mods["bson"].ObjectId = ObjectId
     mods["pymongo.errors"].DuplicateKeyError = DuplicateKeyError
     mods["telethon"].Button = Button
+    mods["telethon"].types = tl_types
     mods["telethon.errors"].MessageNotModifiedError = type("MessageNotModifiedError", (Exception,), {})
     sys.modules.update(mods)
 
@@ -74,6 +96,8 @@ from bson import ObjectId  # noqa: E402
 from pymongo.errors import DuplicateKeyError  # noqa: E402
 
 import menu_config as mc  # noqa: E402
+import premium_emoji as pe  # noqa: E402
+import ui_theme  # noqa: E402
 import upi_mail as um  # noqa: E402
 
 
@@ -388,7 +412,7 @@ def make_menu():
 
 
 def labels(rows):
-    return [[b[1] for b in r] for r in rows]
+    return [[b.text for b in r] for r in rows]
 
 
 def test_default_layout_matches_original():
@@ -413,8 +437,8 @@ def test_edit_move_hide_custom():
         key = await mc.add_custom("Rules", "**Rules**\nBe nice")
         rows = await mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None)
         assert labels(rows) == [["💰 My Balance", "🔥 Get Number", "💳 Deposit"], ["Rules"]]
-        assert rows[0][1][3] == {"style": "danger"}
-        assert rows[1][0][2] == f"cbtn_{key}".encode()
+        assert rows[0][1].kw == {"style": "danger"}
+        assert rows[1][0].data == f"cbtn_{key}".encode()
         assert await mc.custom_text(key) == "**Rules**\nBe nice"
         assert await mc.custom_text("buy") is None
         assert not await mc.delete_custom("buy")
@@ -445,6 +469,143 @@ def test_templates():
         assert mc.fill("x {y}", a=1) == "x {y}"
 
     run_sync(go())
+
+
+# ---------------- premium emoji / theme ----------------
+E = sys.modules["telethon.types"] if not REAL else None
+
+
+def _setup_pe(mapping, enabled=True):
+    pe._state["map"] = mapping
+    pe._state["enabled"] = enabled
+    pe._rebuild()
+
+
+def _reset_pe():
+    _setup_pe({}, False)
+
+
+def test_pe_apply_simple_and_offsets():
+    _setup_pe({"🛒": (111, "🔥"), "✅": (222, "🔥")})
+    try:
+        text, ents = pe.apply("🛒 Buy", [])
+        assert text == "🔥 Buy"
+        assert [(e.offset, e.length, e.document_id) for e in ents] == [(0, 2, 111)]
+        # BMP emoji -> astral alt (1 -> 2 UTF-16 units): later entities must shift by +1
+        bold = E.MessageEntityBold(offset=6, length=3)          # on "bcd" in "a ✅ x bcd"
+        text, ents = pe.apply("a ✅ x bcd", [bold])
+        assert text == "a 🔥 x bcd"
+        by = {type(e).__name__: e for e in ents}
+        assert (by["MessageEntityCustomEmoji"].offset, by["MessageEntityCustomEmoji"].length) == (2, 2)
+        assert (by["MessageEntityBold"].offset, by["MessageEntityBold"].length) == (7, 3)
+        assert pe._u16_slice(text, 7, 10) == "bcd"
+    finally:
+        _reset_pe()
+
+
+def test_pe_apply_skips_code_and_inactive():
+    _setup_pe({"🛒": (111, "🛒")})
+    try:
+        code = E.MessageEntityCode(offset=0, length=2)
+        text, ents = pe.apply("🛒 x", [code])
+        assert text == "🛒 x" and ents == [code]               # protected span untouched
+        pe._state["enabled"] = False
+        assert pe.active() is False
+    finally:
+        _reset_pe()
+
+
+def test_pe_apply_bold_wrapping_emoji():
+    _setup_pe({"✅": (5, "🔥")})
+    try:
+        bold = E.MessageEntityBold(offset=0, length=4)           # "✅ ok" fully bold
+        text, ents = pe.apply("✅ ok", [bold])
+        b = next(e for e in ents if type(e).__name__ == "MessageEntityBold")
+        assert text == "🔥 ok" and (b.offset, b.length) == (0, 5)
+    finally:
+        _reset_pe()
+
+
+def test_pe_extract_pairs():
+    ce = E.MessageEntityCustomEmoji
+    # '🛒 <premium ✨>'   (🛒 is 2 UTF-16 units, space 1, premium at 3, length 1)
+    pairs = pe.extract_pairs("🛒 ✨", [ce(offset=3, length=1, document_id=777)])
+    assert pairs == [("🛒", 777, "✨")]
+    # lone premium emoji maps its own fallback
+    assert pe.extract_pairs("✨", [ce(offset=0, length=1, document_id=9)]) == [("✨", 9, "✨")]
+    # two pairs in one message
+    pairs = pe.extract_pairs("🛒 ✨ 💰 ⭐", [ce(offset=3, length=1, document_id=1), ce(offset=8, length=1, document_id=2)])
+    assert pairs == [("🛒", 1, "✨"), ("💰", 2, "⭐")]
+    assert pe.extract_pairs("hello", []) == []
+
+
+class FakeClient:
+    def _parse_message_text(self, message, parse_mode):
+        return message, []
+
+
+def test_pe_install_hooks_text_and_buttons():
+    _setup_pe({"🛒": (111, "🔥")})
+    try:
+        info = pe.install(FakeClient)
+        assert info["text"] and info["buttons"] and info["icons"]
+        pe.install(FakeClient)                                   # second install must not double-wrap
+        text, ents = FakeClient()._parse_message_text("🛒 hi", None)
+        assert text == "🔥 hi" and len(ents) == 1 and ents[0].document_id == 111
+        # button whose label starts with a mapped emoji gets an icon, label loses the emoji
+        b = mc.Button.inline("🛒 Buy", b"x", style="success")
+        assert b.text == "Buy" and b.style.icon == 111 and b.style.bg_success is True
+        # explicit per-button icon
+        b = mc.Button.inline("🔥 Hi", b"x", icon_emoji=(222, "🔥"))
+        assert b.text == "Hi" and b.style.icon == 222
+        # unmapped label stays as it is
+        b = mc.Button.inline("Plain", b"x", style="danger")
+        assert b.text == "Plain" and b.style == "danger"
+        # premium OFF: label untouched and icon kwarg swallowed (no TypeError)
+        pe._state["enabled"] = False
+        b = mc.Button.inline("🛒 Buy", b"x", icon_emoji=(222, "🔥"))
+        assert b.text == "🛒 Buy" and b.style is None
+        # url buttons too
+        pe._state["enabled"] = True
+        u = mc.Button.url("🛒 Shop", "https://t.me/x")
+        assert u.text == "Shop" and u.style.icon == 111
+    finally:
+        _reset_pe()
+
+
+def test_pe_menu_button_icon():
+    make_menu()
+    _setup_pe({"🛒": (111, "🔥")})
+    pe.install(FakeClient)
+
+    async def go():
+        await mc.set_field("balance", "emoji", "💎")
+        await mc.set_field("balance", "icon_doc", 999)
+        rows = await mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None)
+        buy, bal = rows[0]
+        assert buy.text == "Buy Account" and buy.style.icon == 111      # via global mapping
+        assert bal.text == "My Balance" and bal.style.icon == 999       # via per-button icon
+        await mc.set_field("balance", "icon_doc", None)
+        rows = await mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None)
+        assert rows[0][1].text == "💎 My Balance"
+
+    try:
+        run_sync(go())
+    finally:
+        _reset_pe()
+
+
+def test_theme_configure_changes_cards_and_defaults():
+    try:
+        ui_theme.configure(divider="dots", bullet="✦")
+        card = ui_theme.card("T", [("A", "b")], footer="f")
+        assert ui_theme.DIVIDERS["dots"] in card and "✦ **A**" in card
+        assert ui_theme.DIVIDERS["dots"] in mc.DEFAULT_TEMPLATES["welcome"]
+        assert set(mc.DEFAULT_TEMPLATES) == set(mc.TEMPLATE_FIELDS)
+        ui_theme.configure(divider="nope", bullet="nope")          # unknown names are ignored
+        assert ui_theme.LINE == ui_theme.DIVIDERS["dots"]
+    finally:
+        ui_theme.configure(divider="classic", bullet="▸")
 
 
 if __name__ == "__main__":

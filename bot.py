@@ -36,6 +36,7 @@ import ui_theme
 import menu_config
 import menu_admin
 import upi_mail
+import premium_emoji
 
 # ---------- .env LOAD ----------
 load_dotenv()
@@ -1546,11 +1547,14 @@ async def callback_handler(event):
             return
 
         # ---------- ADMIN: Messages & Buttons editor ----------
-        if data.startswith("mc:"):
+        if data.startswith("mc:") or data.startswith("pe:"):
             if not await is_admin(user_id):
                 await event.answer("❌ Unauthorized", alert=True)
                 return
-            await menu_admin.handle_callback(event, data, user_id, user_states)
+            if data.startswith("mc:"):
+                await menu_admin.handle_callback(event, data, user_id, user_states)
+            else:
+                await premium_emoji.handle_callback(event, data, user_id, user_states)
             return
 
         # ---------- INSTANT UPI (email verified) ----------
@@ -3911,6 +3915,9 @@ async def handle_message(event):
     elif action and action.startswith("mc_"):
         if await is_admin(user_id):
             await menu_admin.handle_text(event, state, user_states)
+    elif action and action.startswith("pe_"):
+        if await is_admin(user_id):
+            await premium_emoji.handle_text(event, state, user_states)
     elif action == "withdraw":
         step = state.get("step")
         if step == "amount":
@@ -4639,6 +4646,9 @@ async def main():
     await secure_store.migrate_plaintext(_raw_accounts_col)
     await load_runtime_settings()
     await menu_config.ensure_defaults()
+    premium_emoji.init(db, settings_col._col)
+    logging.info("Premium emoji hooks: %s", premium_emoji.install())
+    await premium_emoji.load()
 
     async def _notify_admins(text):
         for admin in await get_all_admin_ids():

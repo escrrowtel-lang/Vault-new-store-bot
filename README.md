@@ -24,6 +24,8 @@
 | 🎁 **Referrals** | Configurable bonus percentage and cap. |
 | ⚡ **Instant UPI** | Gmail-verified UPI deposits: user pays the exact amount, sends the UTR, balance is added automatically (10 min window). |
 | 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
+| ✨ **Premium emoji** | Map any normal emoji to a Telegram Premium emoji once; it is used everywhere in the bot (messages and button icons). Per-button premium icons too. |
+| 🎨 **Themes** | Pick the divider line and bullet style of every card from the admin panel. |
 | 🛡️ **Admin panel** | Dynamic admins, force-join channels, support link, logs channel, live settings. |
 | 🔧 **Inactive-stock tools** | One-tap **Replace Session** or **Remove From Stock** when a session goes inactive. |
 
@@ -68,6 +70,16 @@ python bot.py
 | `UPI_MAIL_SENDER` | A word in the sender address of those mails (e.g. `famapp`) |
 
 Then switch it on in **Admin → Finance → ⚡ Instant UPI (Email)** (use *Test Gmail login* first). Only mails from the trusted sender that pass Gmail's DKIM check are accepted; each payment can credit one deposit only, and the payment must be made after the deposit was requested.
+
+### Premium emoji (optional)
+
+Admin → **Messages & Buttons → ✨ Premium Emoji & Theme**.
+
+1. **Add premium emoji** and send a message like `🛒 <premium emoji>` (the normal emoji first, then the premium one from your emoji keyboard). From then on every 🛒 in the bot becomes that premium emoji.
+2. **Turn ON.** The bot first sends a real test message and test button; if Telegram rejects it, it stays OFF.
+3. For a single button, open it in **Buttons & layout → Emoji** and send a premium emoji.
+
+Telegram rules: the account that **owns the bot** must have Telegram Premium (Bot API 9.4), otherwise Telegram shows the normal emoji. Button icons need a recent Telethon (`pip install -U telethon`); the menu shows ❌ if yours is too old.
 
 ### Optional
 
@@ -122,6 +134,7 @@ secure_store.py     encryption of sessions / 2FA passwords in MongoDB
 upi_mail.py         Gmail-verified instant UPI deposits
 menu_config.py      editable buttons & message texts (MongoDB)
 menu_admin.py       admin UI for Messages & Buttons
+premium_emoji.py    premium emoji mapping, button icons, divider/bullet theme
 ui_theme.py         premium message templates (HTML)
 requirements.txt    dependencies
 env.example         configuration template

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import secrets
 import string
+from collections.abc import Mapping
 
 from telethon import Button
 
+import premium_emoji
 import ui_theme
 
 # key, emoji, label, row, position, style
@@ -46,15 +48,31 @@ TEMPLATE_FIELDS = {
 SAMPLE = {"display_name": "OTP Shop Bot", "balance": "250", "min_deposit": "10",
           "amount": "100", "upi_id": "name@bank", "minutes": "10"}
 
-DEFAULT_TEMPLATES = {
-    "welcome": ui_theme.welcome("{display_name}"),
-    "main_menu": ui_theme.main_menu("{display_name}"),
-    "join_required": ui_theme.join_required(),
-    "buy_countries": ui_theme.buy_countries(),
-    "balance": ui_theme.balance("{balance}"),
-    "deposit_prompt": ui_theme.deposit_prompt("{min_deposit}"),
-    "instant_upi_pay": ui_theme.instant_upi_pay("{amount}", "{upi_id}", "{minutes}"),
+_DEFAULT_BUILDERS = {
+    "welcome": lambda: ui_theme.welcome("{display_name}"),
+    "main_menu": lambda: ui_theme.main_menu("{display_name}"),
+    "join_required": ui_theme.join_required,
+    "buy_countries": ui_theme.buy_countries,
+    "balance": lambda: ui_theme.balance("{balance}"),
+    "deposit_prompt": lambda: ui_theme.deposit_prompt("{min_deposit}"),
+    "instant_upi_pay": lambda: ui_theme.instant_upi_pay("{amount}", "{upi_id}", "{minutes}"),
 }
+
+
+class _Defaults(Mapping):
+    """Default texts, built on demand so theme changes (divider/bullet) show up."""
+
+    def __getitem__(self, key):
+        return _DEFAULT_BUILDERS[key]()
+
+    def __iter__(self):
+        return iter(_DEFAULT_BUILDERS)
+
+    def __len__(self):
+        return len(_DEFAULT_BUILDERS)
+
+
+DEFAULT_TEMPLATES = _Defaults()
 TEMPLATE_TITLES = {
     "welcome": "Welcome screen", "main_menu": "Main menu title", "join_required": "Join channels prompt",
     "buy_countries": "Buy: choose country", "balance": "My balance", "deposit_prompt": "Deposit: ask amount",
@@ -153,7 +171,9 @@ def _label(b: dict) -> str:
 
 
 def _kwargs(b: dict) -> dict:
-    return {"style": b["style"]} if b.get("style") in ("primary", "success", "danger") else {}
+    kw = {"style": b["style"]} if b.get("style") in ("primary", "success", "danger") else {}
+    kw.update(premium_emoji.icon_kwargs(b.get("icon_doc"), b.get("emoji")))
+    return kw
 
 
 async def build_main_buttons(*, is_admin: bool, referral_on: bool, support_link: str | None) -> list:
@@ -189,7 +209,7 @@ async def custom_text(key: str) -> str | None:
 
 
 async def set_field(key: str, field: str, value) -> bool:
-    if field not in ("label", "emoji", "style", "target"):
+    if field not in ("label", "emoji", "style", "target", "icon_doc"):
         return False
     res = await _cols["buttons"].update_one({"key": key}, {"$set": {field: value}})
     return res.matched_count == 1

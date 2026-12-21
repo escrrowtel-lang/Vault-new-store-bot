@@ -26,6 +26,7 @@ async def _home(event):
     await _edit(event, "📝 **Messages & Buttons**\n━━━━━━━━━━━━━━━━━━━━\n"
                        "Change the bot's texts and the main-menu buttons.",
                 [[_b("✉️ Message texts", "mc:t")], [_b("🔘 Buttons & layout", "mc:b")],
+                 [_b("✨ Premium Emoji & Theme", "pe:home", "success")],
                  [_b("🔙 Admin Menu", "admin")]])
 
 
@@ -61,9 +62,10 @@ async def _button_view(event, key):
         return await event.answer("Button not found.", alert=True)
     text = (f"🔘 **{b['label']}**\nKey: `{key}` · {b.get('kind', 'builtin')}\n"
             f"Row {b['row']} · position {b['position']} · {'shown' if b.get('enabled', True) else 'hidden'}\n"
-            f"Colour: {STYLE_NAMES.get(b.get('style', ''), 'default')}")
+            f"Colour: {STYLE_NAMES.get(b.get('style', ''), 'default')}\n"
+            f"Premium icon: {'✅ set' if b.get('icon_doc') else 'none'}")
     rows = [[_b("✏️ Label", f"mc:bf:{key}:label"), _b("😀 Emoji", f"mc:bf:{key}:emoji")],
-            [_b("🎨 Colour", f"mc:bf:{key}:style")],
+            [_b("🎨 Colour", f"mc:bf:{key}:style"), _b("🧹 Clear premium icon", f"mc:bi:{key}")],
             [_b("◀️ Left", f"mc:bm:{key}:left"), _b("▶️ Right", f"mc:bm:{key}:right")],
             [_b("🔼 Row up", f"mc:bm:{key}:up"), _b("🔽 Row down", f"mc:bm:{key}:down")],
             [_b("🔁 Show / Hide", f"mc:bt:{key}")]]
@@ -129,7 +131,7 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
             return await event.answer("Unknown field.", alert=True)
         user_states[user_id] = {"action": "mc_field", "bkey": arg, "field": field}
         hint = {"label": "the button label (1–40 characters)",
-                "emoji": "one emoji, or send `-` for none",
+                "emoji": "one emoji (a **premium emoji** gives the button a premium icon), or `-` for none",
                 "style": "a colour: `primary` (blue), `success` (green), `danger` (red), or `-` for default",
                 "target": "the message shown when the button is tapped (max 3000 characters)"}[field]
         await event.respond(f"Send {hint}:", buttons=[[_b("✖️ Cancel", f"mc:be:{arg}", "danger")]])
@@ -140,6 +142,11 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
             return await event.answer("Button not found.", alert=True)
         await _button_view(event, arg)
         return await event.answer("Moved")
+
+    if act == "bi" and arg:
+        await mc.set_field(arg, "icon_doc", None)
+        await _button_view(event, arg)
+        return await event.answer("Premium icon cleared")
 
     if act == "bt" and arg:
         if not await mc.toggle(arg):
@@ -190,9 +197,17 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
         if field == "label" and not 1 <= len(plain) <= 40:
             return await event.respond("❌ Label must be 1–40 characters.")
         if field == "emoji":
-            value = "" if plain == "-" else plain
-            if len(value) > 8:
-                return await event.respond("❌ Send a single emoji, or `-`.")
+            import premium_emoji
+            pairs = premium_emoji.extract_pairs(msg.raw_text or "", msg.entities or [])
+            if pairs:
+                _, doc_id, alt = pairs[0]
+                await mc.set_field(key, "icon_doc", doc_id)
+                value = alt
+            else:
+                value = "" if plain == "-" else plain
+                if len(value) > 8:
+                    return await event.respond("❌ Send a single emoji, or `-`.")
+                await mc.set_field(key, "icon_doc", None)
         if field == "style":
             value = "" if plain == "-" else plain.lower()
             if value not in mc.STYLES:
