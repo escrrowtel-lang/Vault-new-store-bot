@@ -225,6 +225,51 @@ def country_prices(country: str, total: int) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# rich (table) versions - sent through rich_ui, same data as the text cards
+# ---------------------------------------------------------------------------
+def rich_buy_countries(rows) -> str:
+    """rows = [(country, stock, from_price)] best stocked first."""
+    import rich_ui
+    body = [[i, f"{flag(c)} {nice_country(c)}", n, money(p)] for i, (c, n, p) in enumerate(rows, 1)]
+    total = sum(n for _, n, _ in rows)
+    return (
+        "# 🛒 Buy Telegram Account\n"
+        "Pick a country to browse accounts with **instant OTP & 2FA delivery**.\n\n"
+        f"**📦 Available stock · {len(rows)} countries · {total} accounts**\n\n"
+        + rich_ui.table(["#", "🌍 Country", "📦 Stock", "💰 From"], body, "cllr")
+        + "\n\n_Tap a country below to see prices._"
+    )
+
+
+def rich_country_prices(country: str, rows) -> str:
+    """rows = [(retail_price, count)] cheapest first."""
+    import rich_ui
+    body = [[i, money(p), n, "🔥 Almost gone" if n <= 3 else "✅ In stock"] for i, (p, n) in enumerate(rows, 1)]
+    total = sum(n for _, n in rows)
+    return (
+        f"# {flag(country)} {nice_country(country)}\n"
+        f"**{total}** accounts available · choose your price\n\n"
+        + rich_ui.table(["#", "💎 Price", "📦 Stock", "Status"], body, "clcl")
+        + "\n\n_Tap a price below._"
+    )
+
+
+def rich_confirm(country: str, price, stock: int) -> str:
+    import rich_ui
+    return (
+        "# 🧾 Confirm Your Order\n\n"
+        + rich_ui.table(["Item", "Details"], [
+            ["🌍 Country", f"{flag(country)} {nice_country(country)}"],
+            ["💎 Price", money(price)],
+            ["📦 In stock", stock],
+        ], "ll")
+        + "\n\n✔️ Once you confirm, the number is **reserved** for you.  \n"
+          "💰 Deducted only when you **receive the login code**.  \n"
+          "⚠️ No cancellation: OTP delivery is guaranteed."
+    )
+
+
 def confirm_purchase(country: str, price, stock: int) -> str:
     return render(
         "Confirm Your Order",

@@ -30,6 +30,7 @@ from telethon import Button
 from telethon import types as tl
 
 import ui_theme
+import rich_ui
 
 log = logging.getLogger(__name__)
 
@@ -340,9 +341,10 @@ async def _theme(event):
              for i in range(0, len(ui_theme.DIVIDERS), 3)]
     brow = [_b(("✅" if s == ui_theme.BULLET else s), f"pe:bl:{i}") for i, s in enumerate(ui_theme.BULLETS)]
     srow = [_b(("✅ " if k == ui_theme.STYLE else "") + k.title(), f"pe:st:{k}") for k in ui_theme.STYLES]
+    rich_row = [_b(f"📊 Rich tables (buy screens): {'🟢 ON' if rich_ui._state['enabled'] else '🔴 OFF'}", "pe:rich")]
     await _edit(event, f"🎨 **Theme**\n{ui_theme.LINE}\n{preview}\n{ui_theme.LINE}\n"
                        "__Pick a layout first; divider & bullet apply to the Lines layout.__",
-                [srow] + drows + [brow[:4], brow[4:]] + [[_b("🔙 Back", "pe:home")]])
+                [rich_row, srow] + drows + [brow[:4], brow[4:]] + [[_b("🔙 Back", "pe:home")]])
 
 
 async def _save_theme(divider=None, bullet=None, style=None):
@@ -386,6 +388,10 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
     if act == "theme":
         await _theme(event)
         return await event.answer()
+    if act == "rich":
+        await rich_ui.set_enabled(not rich_ui._state["enabled"])
+        await _theme(event)
+        return await event.answer("Rich tables ON" if rich_ui._state["enabled"] else "Rich tables OFF")
     if act == "st" and arg in ui_theme.STYLES:
         await _save_theme(style=arg)
         await _theme(event)

@@ -37,6 +37,7 @@ import menu_config
 import menu_admin
 import upi_mail
 import binance_pay
+import rich_ui
 import premium_emoji
 
 # ---------- .env LOAD ----------
@@ -1881,19 +1882,24 @@ async def callback_handler(event):
         if data == "buy":
             by_country = await accounts_col.aggregate([
                 {"$match": {"status": "available"}},
-                {"$group": {"_id": "$country", "count": {"$sum": 1}}},
+                {"$group": {"_id": "$country", "count": {"$sum": 1}, "min_price": {"$min": "$price"}}},
             ]).to_list(length=None)
             rows = [(r["_id"], r["count"]) for r in by_country if r["_id"]]
+            _markup = await get_account_markup()
+            _from = {r["_id"]: round((r.get("min_price") if r.get("min_price") is not None else DEFAULT_PRICE) * _markup, 2)
+                     for r in by_country if r["_id"]}
             if not rows:
                 await event.answer("❌ No accounts available!", alert=True)
                 return
             rows.sort(key=lambda r: (-r[1], str(r[0])))
             buttons = [[Button.inline(ui_theme.country_button(c, n), f"country_{c}", style="primary")] for c, n in rows]
             buttons.append([Button.inline("🔙 Back", b"main", style="primary")])
-            await event.edit(
+            await rich_ui.present(
+                event,
                 await menu_config.render("buy_countries", stock_list=ui_theme.stock_list(rows),
                                          total=str(sum(n for _, n in rows))),
-                buttons=buttons,
+                buttons,
+                ui_theme.rich_buy_countries([(c, n, _from[c]) for c, n in rows]),
             )
             await event.answer()
             return
@@ -1912,16 +1918,16 @@ async def callback_handler(event):
             agg = await accounts_col.aggregate(pipeline).to_list(length=None)
             acct_markup = await get_account_markup()
             btns = []
+            rich_rows = []
             for item in agg:
                 price = item["_id"] if item["_id"] is not None else DEFAULT_PRICE
                 count = item["count"]
                 retail = round(price * acct_markup, 2)
                 btns.append([Button.inline(ui_theme.price_button(retail, count), f"price_{country}_{price}", style="primary")])
+                rich_rows.append((retail, count))
             btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
-            await event.edit(
-                ui_theme.country_prices(country, total_count),
-                buttons=btns
-            )
+            await rich_ui.present(event, ui_theme.country_prices(country, total_count), btns,
+                                  ui_theme.rich_country_prices(country, rich_rows))
             await event.answer()
             return
 
@@ -1941,7 +1947,7 @@ async def callback_handler(event):
                 [Button.inline("✅ Confirm Purchase", b"confirm_purchase", style="success")],
                 [Button.inline("❌ Cancel", b"cancel_purchase", style="danger")]
             ]
-            await event.edit(confirm_text, buttons=buttons)
+            await rich_ui.present(event, confirm_text, buttons, ui_theme.rich_confirm(country, retail_price, stock))
             await event.answer()
             return
 
@@ -2112,15 +2118,17 @@ async def callback_handler(event):
                 ]
                 agg = await accounts_col.aggregate(pipeline).to_list(length=None)
                 btns = []
+                rich_rows = []
+                acct_markup = await get_account_markup()
                 for item in agg:
                     price_val = item["_id"] if item["_id"] is not None else DEFAULT_PRICE
                     count = item["count"]
-                    btns.append([Button.inline(ui_theme.price_button(price_val, count), f"price_{country}_{price_val}", style="primary")])
+                    retail = round(price_val * acct_markup, 2)
+                    btns.append([Button.inline(ui_theme.price_button(retail, count), f"price_{country}_{price_val}", style="primary")])
+                    rich_rows.append((retail, count))
                 btns.append([Button.inline("🔙 Back", b"buy", style="primary")])
-                await event.edit(
-                    ui_theme.country_prices(country, total_count),
-                    buttons=btns
-                )
+                await rich_ui.present(event, ui_theme.country_prices(country, total_count), btns,
+                                      ui_theme.rich_country_prices(country, rich_rows))
             else:
                 await event.edit("❌ Cancelled.", buttons=[[Button.inline("🔙 Main Menu", b"main", style="primary")]])
             await event.answer()
@@ -4501,6 +4509,9 @@ async def main():
     premium_emoji.init(db, settings_col._col)
     logging.info("Premium emoji hooks: %s", premium_emoji.install())
     await premium_emoji.load()
+    rich_ui.init(settings_col._col)
+    await rich_ui.load()
+    rich_ui.install()
 
     async def _notify_admins(text):
         for admin in await get_all_admin_ids():

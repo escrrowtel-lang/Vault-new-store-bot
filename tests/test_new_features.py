@@ -100,6 +100,7 @@ import premium_emoji as pe  # noqa: E402
 import ui_theme  # noqa: E402
 import upi_mail as um  # noqa: E402
 import binance_pay as bp  # noqa: E402
+import rich_ui  # noqa: E402
 
 
 # ---------------- fake mongo ----------------
@@ -935,6 +936,61 @@ def test_upi_qr_and_retry_state():
         assert "credited" in ev.sent[0] and 1 not in users and len(e.credited) == 1
 
     run_sync(go())
+
+
+def test_rich_tables_and_keyboard():
+    t = rich_ui.table(["#", "Country"], [[1, "🇮🇳 India | IN"], [2, "x\ny"]], "cl")
+    lines = t.split("\n")
+    assert lines[1] == "|:---:|:---|" and lines[2] == "| 1 | 🇮🇳 India / IN |" and lines[3] == "| 2 | x y |"
+    md = ui_theme.rich_buy_countries([("India", 12, 55), ("Brazil", 3, 120.5)])
+    assert "| 1 | 🇮🇳 India | 12 | ₹55 |" in md and "2 countries · 15 accounts" in md and md.startswith("# 🛒")
+    assert "🔥 Almost gone" in ui_theme.rich_country_prices("India", [(55, 2), (60, 9)])
+    assert "| 💎 Price" in ui_theme.rich_country_prices("India", [(55, 2)]) and "₹55" in ui_theme.rich_confirm("India", 55, 4)
+    btn = Button_inline("Buy", b"buy", "success")
+    kb = rich_ui.keyboard([[btn], [Button_inline("🔙", b"main", None)]])
+    assert kb == [[{"text": "Buy", "callback_data": "buy", "style": "success"}], [{"text": "🔙", "callback_data": "main"}]]
+
+
+def Button_inline(text, data, style):
+    from telethon import Button
+    return Button.inline(text, data, style=style) if style else Button.inline(text, data)
+
+
+def test_rich_send_fallbacks():
+    posted = []
+    os.environ["BOT_TOKEN"] = "123:abc"
+
+    async def go():
+        rich_ui._state.update(enabled=True, paused_until=0.0)
+
+        async def ok(method, payload):
+            posted.append((method, payload))
+            return {"ok": True, "result": {"message_id": 42}}
+
+        rich_ui._post = ok
+        assert await rich_ui.send(1, "# hi", [[Button_inline("A", b"a", "primary")]]) == 42
+        assert posted[0][0] == "sendRichMessage" and posted[0][1]["rich_message"] == {"markdown": "# hi"}
+        assert (1, 42) in rich_ui._sent
+
+        async def refused(method, payload):
+            return {"ok": False, "error_code": 400, "description": "method not found"}
+
+        rich_ui._post = refused
+        assert await rich_ui.send(1, "# hi") is None and not rich_ui.enabled()       # paused after hard failure
+        rich_ui._state["paused_until"] = 0.0
+
+        async def boom(method, payload):
+            raise RuntimeError("https://api.telegram.org/bot123:abc/x")
+
+        rich_ui._post = boom
+        assert await rich_ui.send(1, "# hi") is None
+        rich_ui._state.update(enabled=False, paused_until=0.0)
+        assert await rich_ui.send(1, "# hi") is None                                  # admin switched it off
+
+    try:
+        run_sync(go())
+    finally:
+        rich_ui._state.update(enabled=True, paused_until=0.0)
 
 
 if __name__ == "__main__":
