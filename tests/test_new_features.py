@@ -89,6 +89,7 @@ except ImportError:
     mods["pymongo.errors"].DuplicateKeyError = DuplicateKeyError
     mods["telethon"].Button = Button
     mods["telethon"].types = tl_types
+    mods["telethon"].events = types.SimpleNamespace(NewMessage=lambda **kw: None)
     mods["telethon.errors"].MessageNotModifiedError = type("MessageNotModifiedError", (Exception,), {})
     sys.modules.update(mods)
 
@@ -101,6 +102,7 @@ import ui_theme  # noqa: E402
 import upi_mail as um  # noqa: E402
 import binance_pay as bp  # noqa: E402
 import rich_ui  # noqa: E402
+import wa_shop as wa  # noqa: E402
 
 
 # ---------------- fake mongo ----------------
@@ -180,8 +182,11 @@ class Col:
     def _apply(self, d, upd):
         new = dict(d)
         new.update(upd.get("$set", {}))
+        for k, v in upd.get("$inc", {}).items():
+            new[k] = new.get(k, 0) + v
         self._check(new, skip=d)
-        d.update(upd.get("$set", {}))
+        d.clear()
+        d.update(new)
 
     async def update_one(self, filt, upd, upsert=False):
         for d in self.docs:
@@ -422,9 +427,10 @@ def test_default_layout_matches_original():
     make_menu()
     rows = run_sync(mc.build_main_buttons(is_admin=True, referral_on=True, support_link="https://t.me/x"))
     assert labels(rows) == [["🛒 Buy Account", "💰 My Balance"], ["💳 Deposit", "📜 Order History"],
-                            ["👥 Referral Program", "⚙️ Admin Panel"], ["📞 Support"]]
+                            ["👥 Referral Program", "⚙️ Admin Panel"], ["📞 Support"], ["📱 Buy WhatsApp Account"]]
     rows = run_sync(mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None))
-    assert labels(rows) == [["🛒 Buy Account", "💰 My Balance"], ["💳 Deposit", "📜 Order History"]]
+    assert labels(rows) == [["🛒 Buy Account", "💰 My Balance"], ["💳 Deposit", "📜 Order History"],
+                            ["📱 Buy WhatsApp Account"]]
 
 
 def test_edit_move_hide_custom():
@@ -439,9 +445,9 @@ def test_edit_move_hide_custom():
         await mc.toggle("orders")               # hidden
         key = await mc.add_custom("Rules", "**Rules**\nBe nice")
         rows = await mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None)
-        assert labels(rows) == [["💰 My Balance", "🔥 Get Number", "💳 Deposit"], ["Rules"]]
+        assert labels(rows) == [["💰 My Balance", "🔥 Get Number", "💳 Deposit"], ["📱 Buy WhatsApp Account"], ["Rules"]]
         assert rows[0][1].kw == {"style": "danger"}
-        assert rows[1][0].data == f"cbtn_{key}".encode()
+        assert rows[2][0].data == f"cbtn_{key}".encode()
         assert await mc.custom_text(key) == "**Rules**\nBe nice"
         assert await mc.custom_text("buy") is None
         assert not await mc.delete_custom("buy")
@@ -608,7 +614,7 @@ def test_theme_configure_changes_cards_and_defaults():
         ui_theme.configure(divider="nope", bullet="nope")          # unknown names are ignored
         assert ui_theme.LINE == ui_theme.DIVIDERS["dots"]
     finally:
-        ui_theme.configure(divider="classic", bullet="▸", style="tree")
+        ui_theme.configure(divider="classic", bullet="◈", style="elegant")
 
 
 def test_tree_layout_default():
@@ -758,9 +764,9 @@ def test_binance_expiry_rate_and_overpay():
 
 def test_binance_ui_templates():
     out = ui_theme.binance_pay("100", "1.09", "92", "USDT", "m", "20")
-    assert "Binance Deposit" in out and "1.09 USDT" in out and "◉ Pay" in out
+    assert "binance deposit" in out.lower() and "1.09 USDT" in out and "◉ Pay" in out
     r = ui_theme.receipt(100, "Binance", "ORD1", 350)
-    assert "Deposit Successful" in r and "● Pay ─ ● Verify ─ ● Credited" in r and "₹350" in r
+    assert "deposit successful" in r.lower() and "● Pay ─ ● Verify ─ ● Credited" in r and "₹350" in r
     assert mc.check_template("binance_pay", mc.DEFAULT_TEMPLATES["binance_pay"]) is None
 
 
@@ -991,6 +997,109 @@ def test_rich_send_fallbacks():
         run_sync(go())
     finally:
         rich_ui._state.update(enabled=True, paused_until=0.0)
+
+
+# ---------------- WhatsApp shop ----------------
+class WEnv:
+    def __init__(self, balance=1000):
+        self.t = datetime(2026, 12, 22, 9, 0, 0)
+        self.db = {"whatsapp_accounts": Col(), "wa_orders": Col()}
+        self.users = Col()
+        self.sent = []
+        self.admins = {1}
+        run_sync(self.users.insert_one({"user_id": 7, "balance": balance}))
+
+        async def is_admin(uid):
+            return uid in self.admins
+
+        async def admin_ids():
+            return list(self.admins)
+
+        wa.init(db=self.db, users_col=self.users, now=lambda: self.t, is_admin=is_admin, admin_ids=admin_ids)
+        run_sync(wa.ensure_indexes())
+
+    async def bal(self, uid=7):
+        return (await self.users.find_one({"user_id": uid}))["balance"]
+
+
+class CmdEv(FakeEv):
+    def __init__(self, text, sender, log):
+        super().__init__(text, sender=sender)
+        self.raw_text, self.is_private = text, True
+        self.client = types.SimpleNamespace(send_message=self._send)
+        self.log = log
+
+    async def _send(self, to, text):
+        self.log.append((to, text))
+
+
+def test_wa_helpers():
+    assert wa.mask_number("+919876543210") == "+91 ******3210"
+    assert wa.mask_number("+12025550123") == "+1 ******0123"
+    assert wa.mask_number("+573001234567") == "+57 ******4567"
+    assert wa.parse_addwa("/addwa India +919876543210 350") == ("India", "+919876543210", 350.0)
+    assert wa.parse_addwa("/addwa South Africa +27123456789 99.5") == ("South Africa", "+27123456789", 99.5)
+    for bad in ("/addwa", "/addwa India 9876543210 350", "/addwa India +919876543210 abc", "/addwa India +919876543210 0"):
+        assert isinstance(wa.parse_addwa(bad), str), bad
+    assert "confirm" not in wa.confirmed_text(None).lower() or "Order Confirmed" in wa.confirmed_text(None)
+    assert "`+91" in wa.confirmed_text("+91")
+
+
+def test_wa_full_flow_and_commands():
+    e = WEnv()
+    log = []
+
+    async def cmd(text, sender=1):
+        ev = CmdEv(text, sender, log)
+        await wa._cmd(ev)
+        return ev.sent
+
+    async def go():
+        assert await cmd("/addwa India +919876543210 350", sender=99) == []                 # non-admin ignored
+        out = await cmd("/addwa India +919876543210 350")
+        assert "Added #1" in out[0] and "+91 ******3210" in out[0]
+        assert "already in the list" in (await cmd("/addwa India +919876543210 350"))[0]
+        await cmd("/addwa Colombia +573001234567 120")
+        listing = (await cmd("/listwa"))[0]
+        assert "+919876543210" in listing and "+573001234567" in listing
+        rows = await wa.available_accounts()
+        assert "+919876543210" not in wa.list_text(rows) and "+919876543210" not in wa.list_rich(rows)   # never public
+        assert "🇨🇴 Colombia" in wa.list_rich(rows) and "+91 ******3210" in wa.list_rich(rows)
+
+        status, order, acc = await wa.create_order(7, 1)
+        assert status == "ok" and order["id"] == 1 and order["status"] == "pending" and (await e.bal()) == 650
+        assert (await wa.create_order(7, 1))[0] == "no_account" and (await e.bal()) == 650        # already sold
+        assert (await wa.create_order(7, 2))[0] == "ok" and (await e.bal()) == 530
+        assert (await wa.create_order(8, 99))[0] == "no_account"
+        assert (await cmd("/otp 1 123456"))[0].startswith("❌ Confirm the order first")
+        assert "confirmed" in (await cmd("/confirm 1"))[0]
+        assert log[-1][0] == 7 and "Order Confirmed" in log[-1][1] and "+919876543210" in log[-1][1]
+        assert "already confirmed" in (await cmd("/confirm 1"))[0]
+        assert "completed" in (await cmd("/otp 1 847291"))[0]
+        assert log[-1] == (7, log[-1][1]) and "847291" in log[-1][1]
+        o = await e.db["wa_orders"].find_one({"id": 1})
+        assert o["status"] == "completed" and o["otp"] == "847291" and o["completed_at"] and o["confirmed_at"]
+        assert "Usage" in (await cmd("/otp 1"))[0] and "Usage" in (await cmd("/confirm"))[0]
+        assert "not found" in (await cmd("/confirm 55"))[0]
+        # cancel: refund + account back in stock
+        assert "cancelled" in (await cmd("/cancelwa 2"))[0] and (await e.bal()) == 650
+        assert [a["id"] for a in await wa.available_accounts()] == [2]
+        assert "already cancelled" in (await cmd("/cancelwa 2"))[0]
+        assert "cancelled" in (await cmd("/otp 2 111111"))[0]
+
+    run_sync(go())
+
+
+def test_wa_not_enough_balance():
+    e = WEnv(balance=100)
+
+    async def go():
+        await wa.add_account("India", "+919876543210", 350.0, 1)
+        status, order, acc = await wa.create_order(7, 1)
+        assert status == "no_balance" and (await e.bal()) == 100
+        assert (await wa.available_accounts())[0]["status"] == "available"
+
+    run_sync(go())
 
 
 if __name__ == "__main__":

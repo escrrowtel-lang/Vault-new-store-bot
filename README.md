@@ -26,6 +26,7 @@
 | ⚡ **Instant UPI** | Add Credit → choose UPI or Binance → amount. UPI shows a QR with the exact amount; the user sends the UTR (10–20 digits) and the Gmail-verified payment is credited automatically (10 min window). No manual screenshot flow. |
 | 🎨 **Editable menus** | Admin → Messages & Buttons: rename buttons, change emoji/colour, move left/right/up/down, hide, add custom buttons, edit message texts. |
 | ✨ **Premium emoji** | Map any normal emoji to a Telegram Premium emoji once; it is used everywhere in the bot (messages and button icons). Per-button premium icons too. |
+| 📱 **WhatsApp accounts** | `/addwa`, `/listwa`, `/confirm`, `/otp`, `/cancelwa` for admins; users buy from a table with hidden numbers. |
 | 📊 **Rich tables** | Buy screens (countries, prices, confirm) are sent as Telegram Rich Messages with real tables; falls back to text automatically. Switch in Theme. |
 | 🎨 **Themes** | New default **tree** layout (`╭─ ├ ╰─`) or the classic **lines** layout; pick divider and bullet too, all from the admin panel. |
 | 🛡️ **Admin panel** | Dynamic admins, force-join channels, support link, logs channel, live settings. |
@@ -147,6 +148,7 @@ menu_config.py      editable buttons & message texts (MongoDB)
 menu_admin.py       admin UI for Messages & Buttons
 premium_emoji.py    premium emoji mapping, button icons, divider/bullet theme
 ui_theme.py         premium message templates (tree / lines layouts)
+wa_shop.py          Buy WhatsApp Account (orders, admin commands)
 rich_ui.py          Telegram Rich Messages (tables) over the Bot API, with text fallback
 requirements.txt    dependencies
 env.example         configuration template

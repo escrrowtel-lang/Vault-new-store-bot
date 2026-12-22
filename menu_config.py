@@ -30,9 +30,10 @@ BUILTIN_BUTTONS = [
     ("referral", "👥", "Referral Program", 2, 0, "primary"),
     ("admin", "⚙️", "Admin Panel", 2, 1, "primary"),
     ("support", "📞", "Support", 3, 0, "primary"),
+    ("buy_wa", "📱", "Buy WhatsApp Account", 4, 0, "success"),
 ]
 CALLBACKS = {"buy": b"buy", "balance": b"balance", "deposit": b"deposit", "orders": b"orders",
-             "referral": b"referral_info", "admin": b"admin"}
+             "referral": b"referral_info", "admin": b"admin", "buy_wa": b"wa_buy"}
 STYLES = ("", "primary", "success", "danger")
 
 # template key -> allowed placeholders

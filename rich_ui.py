@@ -149,6 +149,21 @@ async def send(chat_id: int, markdown: str, rows=None) -> int | None:
     return mid
 
 
+async def test(chat_id: int) -> tuple[bool, str]:
+    """Send a small table right now and report Telegram's exact answer (used by the admin test button)."""
+    if not _token():
+        return False, "BOT_TOKEN is not set."
+    md = "# ✅ Rich message test\n\n" + table(["#", "Country", "Stock"], [[1, "🇮🇳 India", 5], [2, "🇨🇴 Colombia", 1]], "cll")
+    try:
+        res = await _post("sendRichMessage", {"chat_id": chat_id, "rich_message": {"markdown": md}})
+    except Exception as exc:
+        return False, f"Network error ({type(exc).__name__})"
+    if res.get("ok"):
+        _state["paused_until"] = 0.0
+        return True, "Telegram accepted it. If you do not see a table, your Telegram app is too old."
+    return False, f"{res.get('error_code')} {str(res.get('description'))[:200]}"
+
+
 async def present(event, text: str, buttons, rich_md: str | None = None) -> None:
     """Show a screen for a button press: the rich version when possible, else edit the text message."""
     chat_id = getattr(event, "chat_id", None)

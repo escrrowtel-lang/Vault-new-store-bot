@@ -38,6 +38,7 @@ import menu_admin
 import upi_mail
 import binance_pay
 import rich_ui
+import wa_shop
 import premium_emoji
 
 # ---------- .env LOAD ----------
@@ -1559,6 +1560,11 @@ async def callback_handler(event):
                 await premium_emoji.handle_callback(event, data, user_id, user_states)
             return
 
+        # ---------- WHATSAPP ACCOUNTS ----------
+        if data.startswith("wa_"):
+            await wa_shop.handle_callback(event, data, user_id)
+            return
+
         # ---------- INSTANT UPI (email verified) ----------
         if data.startswith("upim_"):
             await upi_mail.handle_callback(event, data, user_id, user_states, is_admin)
@@ -1582,7 +1588,7 @@ async def callback_handler(event):
             return
 
         # Clear states for menu switches
-        if data in ("main", "buy", "balance", "deposit", "orders", "admin",
+        if data in ("main", "buy", "wa_buy", "balance", "deposit", "orders", "admin",
                     "admin_add_otp", "admin_add_sess", "admin_add_stock",
                     "admin_addbal", "admin_deposits",
                     "admin_setprice", "admin_support", "withdraw", "admin_minwithdraw",
@@ -4509,6 +4515,9 @@ async def main():
     premium_emoji.init(db, settings_col._col)
     logging.info("Premium emoji hooks: %s", premium_emoji.install())
     await premium_emoji.load()
+    wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids)
+    await wa_shop.ensure_indexes()
+    wa_shop.register(bot)
     rich_ui.init(settings_col._col)
     await rich_ui.load()
     rich_ui.install()

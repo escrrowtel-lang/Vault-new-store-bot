@@ -6,7 +6,8 @@ Telegram, so a message can be restyled without touching bot logic.
 
 Two layouts (admin can switch in Premium Emoji & Theme):
 
-  tree  (default)                   lines
+  elegant (default) · tree · lines  - pick in the admin panel
+  tree                              lines
   ╭─ 💎 **My Wallet**               💎 **My Wallet**
   │                                 ━━━━━━━━━━━━━━━━━━━━
   ├ **Balance** · `₹250`            ▸ **Balance** · `₹250`
@@ -27,10 +28,10 @@ DIVIDERS = {
     "sparkle": "·:*¨¨*:·.·:*¨¨*:·.·:*",
 }
 BULLETS = ["▸", "✦", "➤", "❖", "◈", "✧", "•", "»"]
-STYLES = ("tree", "lines")
+STYLES = ("elegant", "lines", "tree")
 LINE = DIVIDERS["classic"]
-BULLET = BULLETS[0]
-STYLE = "tree"
+BULLET = "◈"
+STYLE = "elegant"
 
 
 def configure(divider: str | None = None, bullet: str | None = None, style: str | None = None) -> None:
@@ -71,7 +72,19 @@ GAP = ("gap",)
 def render(title: str, items, footer: str | None = None, icon: str = "💎") -> str:
     footer_lines = footer.split("\n") if footer else []
     out = []
-    if STYLE == "tree":
+    if STYLE == "elegant":
+        banner = "━━━━━━━━━━━━━━━━━━━━"
+        out += [banner, f"{icon}  **{title.upper()}**", banner, ""]
+        for it in items:
+            if it[0] == "row":
+                out.append(f"{BULLET} **{it[1]}** · {it[2]}")
+            elif it[0] == "text":
+                out.append(it[1])
+            else:
+                out.append("")
+        if footer_lines:
+            out += ["", "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈"] + footer_lines
+    elif STYLE == "tree":
         out.append(f"╭─ {icon} **{title}**")
         out.append("│")
         for it in items:
@@ -134,18 +147,68 @@ _ISO = {
 }
 
 
-def flag(country: str) -> str:
-    """Flag emoji for a country name or 2-letter code; 🌍 when unknown."""
+# calling code -> (ISO, name): admins often store the country as "57" or "+57"
+_DIAL = {
+    "1": ("US", "United States"), "7": ("RU", "Russia"), "20": ("EG", "Egypt"), "27": ("ZA", "South Africa"),
+    "30": ("GR", "Greece"), "31": ("NL", "Netherlands"), "32": ("BE", "Belgium"), "33": ("FR", "France"),
+    "34": ("ES", "Spain"), "36": ("HU", "Hungary"), "39": ("IT", "Italy"), "40": ("RO", "Romania"),
+    "41": ("CH", "Switzerland"), "43": ("AT", "Austria"), "44": ("GB", "United Kingdom"), "45": ("DK", "Denmark"),
+    "46": ("SE", "Sweden"), "47": ("NO", "Norway"), "48": ("PL", "Poland"), "49": ("DE", "Germany"),
+    "51": ("PE", "Peru"), "52": ("MX", "Mexico"), "53": ("CU", "Cuba"), "54": ("AR", "Argentina"),
+    "55": ("BR", "Brazil"), "56": ("CL", "Chile"), "57": ("CO", "Colombia"), "58": ("VE", "Venezuela"),
+    "60": ("MY", "Malaysia"), "61": ("AU", "Australia"), "62": ("ID", "Indonesia"), "63": ("PH", "Philippines"),
+    "64": ("NZ", "New Zealand"), "65": ("SG", "Singapore"), "66": ("TH", "Thailand"), "81": ("JP", "Japan"),
+    "82": ("KR", "South Korea"), "84": ("VN", "Vietnam"), "86": ("CN", "China"), "90": ("TR", "Turkey"),
+    "91": ("IN", "India"), "92": ("PK", "Pakistan"), "93": ("AF", "Afghanistan"), "94": ("LK", "Sri Lanka"),
+    "95": ("MM", "Myanmar"), "98": ("IR", "Iran"), "212": ("MA", "Morocco"), "213": ("DZ", "Algeria"),
+    "216": ("TN", "Tunisia"), "234": ("NG", "Nigeria"), "233": ("GH", "Ghana"), "254": ("KE", "Kenya"),
+    "251": ("ET", "Ethiopia"), "255": ("TZ", "Tanzania"), "256": ("UG", "Uganda"), "268": ("SZ", "Eswatini"),
+    "351": ("PT", "Portugal"), "352": ("LU", "Luxembourg"), "353": ("IE", "Ireland"), "354": ("IS", "Iceland"),
+    "357": ("CY", "Cyprus"), "358": ("FI", "Finland"), "359": ("BG", "Bulgaria"), "370": ("LT", "Lithuania"),
+    "371": ("LV", "Latvia"), "372": ("EE", "Estonia"), "373": ("MD", "Moldova"), "374": ("AM", "Armenia"),
+    "375": ("BY", "Belarus"), "380": ("UA", "Ukraine"), "381": ("RS", "Serbia"), "385": ("HR", "Croatia"),
+    "420": ("CZ", "Czech Republic"), "679": ("FJ", "Fiji"), "880": ("BD", "Bangladesh"), "852": ("HK", "Hong Kong"),
+    "886": ("TW", "Taiwan"), "960": ("MV", "Maldives"), "961": ("LB", "Lebanon"), "962": ("JO", "Jordan"),
+    "963": ("SY", "Syria"), "964": ("IQ", "Iraq"), "965": ("KW", "Kuwait"), "966": ("SA", "Saudi Arabia"),
+    "967": ("YE", "Yemen"), "968": ("OM", "Oman"), "971": ("AE", "UAE"), "972": ("IL", "Israel"),
+    "973": ("BH", "Bahrain"), "974": ("QA", "Qatar"), "975": ("BT", "Bhutan"), "976": ("MN", "Mongolia"),
+    "977": ("NP", "Nepal"), "992": ("TJ", "Tajikistan"), "994": ("AZ", "Azerbaijan"), "995": ("GE", "Georgia"),
+    "998": ("UZ", "Uzbekistan"), "855": ("KH", "Cambodia"), "856": ("LA", "Laos"), "378": ("SM", "San Marino"), "505": ("NI", "Nicaragua"), "506": ("CR", "Costa Rica"),
+    "507": ("PA", "Panama"), "593": ("EC", "Ecuador"), "595": ("PY", "Paraguay"), "598": ("UY", "Uruguay"),
+    "591": ("BO", "Bolivia"), "502": ("GT", "Guatemala"), "503": ("SV", "El Salvador"), "504": ("HN", "Honduras"),
+}
+
+
+def _dial_lookup(name: str):
+    digits = name.strip().lstrip("+").strip()
+    return _DIAL.get(digits) if digits.isdigit() else None
+
+
+def _iso_of(country: str):
     name = (country or "").strip().lower()
-    code = name.upper() if len(name) == 2 and name.isalpha() else _ISO.get(name)
+    d = _dial_lookup(name)
+    if d:
+        return d[0]
+    if len(name) == 2 and name.isalpha():
+        known = set(_ISO.values()) | {v[0] for v in _DIAL.values()}
+        return name.upper() if name.upper() in known else None
+    return _ISO.get(name)
+
+
+def flag(country: str) -> str:
+    """Flag emoji for a country name, 2-letter code or calling code ("57"); 🌍 when unknown."""
+    code = _iso_of(country)
     if not code:
         return "🌍"
     return "".join(chr(0x1F1E6 + ord(c) - 65) for c in code)
 
 
 def nice_country(country: str) -> str:
-    """'INDIA' -> 'India' (names the admin typed in capitals look shouty)."""
+    """'INDIA' -> 'India'; '57' or '+57' -> 'Colombia'."""
     c = (country or "").strip()
+    d = _dial_lookup(c)
+    if d:
+        return d[1]
     return c.title() if c.isupper() and len(c) > 2 else c
 
 
@@ -161,7 +224,7 @@ def price_button(price, count: int) -> str:
 
 
 def join_lines(lines) -> str:
-    """Join lines so a multi-line value stays inside the tree frame."""
+    """Join lines so a multi-line value stays inside the tree frame (other layouts: plain newlines)."""
     return ("\n│ " if STYLE == "tree" else "\n").join(lines)
 
 
