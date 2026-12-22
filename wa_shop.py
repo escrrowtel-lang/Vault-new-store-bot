@@ -12,7 +12,8 @@ the full number is never shown in the list.
 
 Status flow
     account : available -> sold
-    order   : pending -> confirmed -> completed        (cancelled by /cancelwa)
+    order   : confirmed (at purchase) -> completed (OTP delivered); cancelled by /cancelwa.
+              'pending' only exists for orders made by older versions - /confirm moves them on.
 
 Stored in MongoDB (the bot's database) as whatsapp_accounts and wa_orders, with the fields requested:
     whatsapp_accounts: id, country, full_number, display_number, price, status, added_by, created_at
@@ -76,6 +77,96 @@ def parse_addwa(text: str):
     return country, number, round(price, 2)
 
 
+DEFAULT_RULES = """📞 **Rules for whatsapp number** 📞
+
+🔥 **How to Warm Up a WhatsApp Number Without Getting Banned**
+
+Getting a new WhatsApp number banned is one of the most common (and expensive) mistakes.
+WhatsApp’s anti-spam system is strict — but if you warm up your number correctly, you drastically reduce the risk.
+
+Here’s how to do it safely 👇
+
+⏳ **1️⃣ After activating WhatsApp:**
+
+👉 Do nothing for the first 1–2 hours
+👉 No messages
+👉 No contacts added
+
+This helps WhatsApp treat the account as normal human behavior.
+
+💬 **2️⃣ Start With Real Conversations**
+
+Day 1–2:
+
+➡️ Message 1–2 contacts only
+➡️ Short, natural messages
+➡️ Let the other person reply first if possible
+
+❌ No links
+❌ No copy-paste texts
+❌ No bulk messaging
+
+🎁 **3️⃣ Increase Activity Gradually**
+
+A safe example:
+
+👉 Day 1: 1–2 chats
+👉 Day 3: 3–5 chats
+👉 Day 5+: normal usage
+
+WhatsApp looks for progressive behavior, not spikes.
+
+🟢 **4️⃣ Complete Your Profile**
+
+Accounts without identity look suspicious.
+
+✔️ Add profile photo
+✔️ Set a name
+✔️ Update status
+
+Small things — big trust signal.
+
+🌍 **5️⃣ Match IP, Country & Number**
+
+If you use a virtual number:
+
+😬 IP country = number country
+😬 Avoid VPNs with bad reputation
+😬 Keep one IP per account
+
+Mismatch = higher ban risk.
+
+🚫 **6️⃣ Avoid Automation at the Start**
+
+No bots.
+No mass sending tools.
+No API usage.
+
+Automation is the #1 reason new numbers get banned.
+
+🟡 **Final Tip**
+
+Think like WhatsApp:
+
+“Does this account behave like a real person?”
+
+If the answer is yes — you’re safe 🖤"""
+
+
+async def get_rules() -> str:
+    row = await _c["settings"].find_one({"key": "wa_rules_text"}) if _c.get("settings") is not None else None
+    return (row or {}).get("value") or DEFAULT_RULES
+
+
+async def set_rules(text: str | None) -> None:
+    if _c.get("settings") is None:
+        return
+    if text is None:
+        await _c["settings"].delete_one({"key": "wa_rules_text"})
+    else:
+        await _c["settings"].update_one({"key": "wa_rules_text"}, {"$set": {"value": text}}, upsert=True)
+
+
 def _admin_username() -> str:
     name = os.getenv("WA_ADMIN_USERNAME", "").strip().lstrip("@")
     if not name:
@@ -95,9 +186,9 @@ def confirmed_text(number: str | None) -> str:
 # ----------------------------------------------------------------------------
 # Database (MongoDB collections: whatsapp_accounts, wa_orders)
 # ----------------------------------------------------------------------------
-def init(*, db, users_col, now, is_admin, admin_ids) -> None:
+def init(*, db, users_col, now, is_admin, admin_ids, settings_col=None) -> None:
     _c.update(accounts=db["whatsapp_accounts"], orders=db["wa_orders"], users=users_col, now=now,
-              is_admin=is_admin, admin_ids=admin_ids)
+              is_admin=is_admin, admin_ids=admin_ids, settings=settings_col)
 
 
 async def ensure_indexes() -> None:
@@ -138,7 +229,8 @@ async def available_accounts() -> list[dict]:
 
 async def create_order(user_id: int, account_id: int) -> tuple[str, dict | None, dict | None]:
     """Buy an account: charge the wallet, mark the account sold, create the pending order.
-    Returns (status, order, account) with status ok | no_account | no_balance."""
+    The order starts as "confirmed": the buyer gets the number and the rules at once and the admin only has to
+    deliver the OTP.  Returns (status, order, account) with status ok | no_account | no_balance."""
     acc = await _c["accounts"].find_one({"id": account_id, "status": "available"})
     if acc is None:
         return "no_account", None, None
@@ -153,8 +245,8 @@ async def create_order(user_id: int, account_id: int) -> tuple[str, dict | None,
         await _c["users"].update_one({"user_id": user_id}, {"$inc": {"balance": price}})
         return "no_account", None, None
     order = await _insert_with_id(_c["orders"], {
-        "user_id": user_id, "account_id": account_id, "price": price, "status": "pending", "otp": None,
-        "created_at": _c["now"](), "confirmed_at": None, "completed_at": None})
+        "user_id": user_id, "account_id": account_id, "price": price, "status": "confirmed", "otp": None,
+        "created_at": _c["now"](), "confirmed_at": _c["now"](), "completed_at": None})
     return "ok", order, sold
 
 
@@ -231,16 +323,27 @@ async def show_list(event) -> None:
     await event.answer()
 
 
-async def _notify_admins(client, text: str) -> None:
+async def _notify_admins(client, text: str, buttons=None) -> None:
     for admin in await _c["admin_ids"]():
         try:
-            await client.send_message(admin, text)
+            await client.send_message(admin, text, buttons=buttons)
         except Exception:
             pass
 
 
-async def handle_callback(event, data: str, user_id: int) -> None:
-    """Handles wa_buy, wa_pick_<id>, wa_ok_<id>."""
+async def _send_rules(client, chat_id: int) -> None:
+    text = await get_rules()
+    for k in range(0, len(text), 3900):                       # Telegram's message limit
+        await client.send_message(chat_id, text[k:k + 3900])
+
+
+async def handle_callback(event, data: str, user_id: int, user_states: dict) -> None:
+    """Handles wa_buy, wa_pick_<id>, wa_ok_<id> (users) and wa_admin / wa_a_* (admins)."""
+    if data == "wa_admin" or data.startswith("wa_a_"):
+        if not await _c["is_admin"](user_id):
+            return await event.answer("❌ Unauthorized", alert=True)
+        user_states.pop(user_id, None)
+        return await admin_callback(event, data, user_id, user_states)
     if data == "wa_buy":
         return await show_list(event)
     if data.startswith("wa_pick_"):
@@ -257,7 +360,7 @@ async def handle_callback(event, data: str, user_id: int) -> None:
                 ("row", "Price", ui_theme.money(acc["price"])),
                 ui_theme.GAP,
                 ("text", "💰 The price is deducted from your wallet now."),
-                ("text", "✅ After admin confirmation you get the number and can request the OTP.")],
+                ("text", "✅ You get the full number and the rules right after.")],
                 icon="📱"),
             buttons=[[Button.inline("✅ Confirm order", f"wa_ok_{acc['id']}".encode(), style="success")],
                      [Button.inline("🔙 Back", b"wa_buy", style="primary")]])
@@ -272,19 +375,289 @@ async def handle_callback(event, data: str, user_id: int) -> None:
             return await event.answer("This account was just sold. Please pick another.", alert=True)
         if status == "no_balance":
             return await event.answer("❌ Not enough balance. Add credit first.", alert=True)
-        await event.edit(
-            ui_theme.render("Order Placed", [
-                ("row", "Order ID", f"`#{order['id']}`"), ("row", "Number", f"`{acc['display_number']}`"),
+        await event.answer("✅ Order confirmed")
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        number = acc["full_number"] if SHOW_NUMBER_AFTER_CONFIRM else None
+        await event.client.send_message(
+            user_id,
+            ui_theme.render("Order Confirmed", [
+                ("row", "Order ID", f"`#{order['id']}`"),
+                ("row", "Country", f"{ui_theme.flag(acc['country'])} {ui_theme.nice_country(acc['country'])}"),
+                ("row", "Number", f"`{acc['full_number']}`" if number else f"`{acc['display_number']}`"),
                 ("row", "Price", ui_theme.money(order["price"])), ui_theme.GAP,
-                ("text", "⏳ Waiting for admin confirmation. You will get a message here.")], icon="🧾"),
+                ("text", "📲 Open WhatsApp with this number and request the code."),
+                ("text", "⏳ Send OTP request now — the admin delivers the code here."),
+                ("text", f"📞 Any problem? Contact admin: {_admin_username()}"),
+                ("text", "After sending OTP, contact admin if any issue.")], icon="✅"),
             buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
-        await event.answer("✅ Order placed")
+        await _send_rules(event.client, user_id)               # rules go right below the number
         await _notify_admins(
             event.client,
             "📱 **New WhatsApp Order**\n"
             f"🧾 Order ID: `{order['id']}`\n👤 User ID: `{user_id}`\n"
             f"🌍 Country: {acc['country']}\n📞 Number: `{acc['full_number']}`\n"
-            f"💰 Price: {ui_theme.money(order['price'])}\n\nConfirm with `/confirm {order['id']}`")
+            f"💰 Price: {ui_theme.money(order['price'])}\n\nDeliver the code: `/otp {order['id']} <otp>` or tap below.",
+            [[Button.inline("🔑 Send OTP", f"wa_a_otp_{order['id']}".encode(), style="success")]])
+
+
+# ----------------------------------------------------------------------------
+# Admin panel: WhatsApp Management
+# ----------------------------------------------------------------------------
+APAGE = 8
+
+
+async def _counts() -> tuple[int, int, int]:
+    active = len(await _c["orders"].find({"status": {"$in": ["pending", "confirmed"]}}).to_list(length=None))
+    listed = len(await _c["accounts"].find({"status": "available"}).to_list(length=None))
+    sold = len(await _c["accounts"].find({"status": "sold"}).to_list(length=None))
+    return active, listed, sold
+
+
+def _back(data: str = "wa_admin", label: str = "🔙 Back"):
+    return [Button.inline(label, data.encode(), style="primary")]
+
+
+async def _admin_home(event) -> None:
+    active, listed, sold = await _counts()
+    text = ui_theme.render("WhatsApp Numbers", [
+        ("text", "Select a category to view and manage WhatsApp numbers:"), ui_theme.GAP,
+        ("row", "🔔 Active Orders", f"`{active}`"), ("row", "📋 Listed Numbers", f"`{listed}`"),
+        ("row", "🔴 Sold Numbers", f"`{sold}`")], icon="📱")
+    md = ("# 📱 WhatsApp Numbers\nSelect a category to view and manage WhatsApp numbers:\n\n"
+          + rich_ui.table(["Category", "Count"], [["🔔 Active Orders", active], ["📋 Listed Numbers", listed],
+                                                   ["🔴 Sold Numbers", sold]], "lc"))
+    buttons = [[Button.inline(f"🔔 Active Orders ({active})", b"wa_a_active", style="primary"),
+                Button.inline(f"📋 Listed Numbers ({listed})", b"wa_a_list_0", style="primary")],
+               [Button.inline(f"🔴 Sold Numbers ({sold})", b"wa_a_sold_0", style="primary"),
+                Button.inline("➕ Add WA Number", b"wa_a_add", style="success")],
+               [Button.inline("📜 Rules Text", b"wa_a_rules", style="primary")],
+               _back("admin", "🔙 Admin Panel")]
+    await rich_ui.present(event, text, buttons, md)
+
+
+def _pager(prefix: str, page: int, total: int) -> list:
+    nav = []
+    if page > 0:
+        nav.append(Button.inline("◀️ Prev", f"{prefix}{page - 1}".encode(), style="primary"))
+    if (page + 1) * APAGE < total:
+        nav.append(Button.inline("Next ▶️", f"{prefix}{page + 1}".encode(), style="primary"))
+    return nav
+
+
+async def _list_screen(event, status: str, page: int) -> None:
+    rows = await _c["accounts"].find({"status": status}).sort("id", 1).to_list(length=None)
+    chunk = rows[page * APAGE:(page + 1) * APAGE]
+    title = "Listed Numbers" if status == "available" else "Sold Numbers"
+    lines = [f"`#{a['id']}` {ui_theme.flag(a['country'])} {ui_theme.nice_country(a['country'])} · "
+             f"`{a['full_number']}` · {ui_theme.money(a['price'])}" for a in chunk] or ["__Nothing here yet.__"]
+    text = ui_theme.render(f"{title} ({len(rows)})", [("text", ln) for ln in lines], icon="📋" if status == "available" else "🔴")
+    prefix = "wa_a_list_" if status == "available" else "wa_a_sold_"
+    buttons = [[Button.inline(f"#{a['id']} · {a['full_number']} · {ui_theme.money(a['price'])}",
+                              f"wa_a_item_{a['id']}".encode(), style="primary")] for a in chunk]
+    nav = _pager(prefix, page, len(rows))
+    if nav:
+        buttons.append(nav)
+    buttons.append(_back())
+    await event.edit(text, buttons=buttons)
+
+
+async def _item_screen(event, account_id: int) -> None:
+    a = await _c["accounts"].find_one({"id": account_id})
+    if a is None:
+        return await event.answer("Not found.", alert=True)
+    rows = [("row", "ID", f"`#{a['id']}`"),
+            ("row", "Country", f"{ui_theme.flag(a['country'])} {ui_theme.nice_country(a['country'])}"),
+            ("row", "Number", f"`{a['full_number']}`"), ("row", "Price", ui_theme.money(a["price"])),
+            ("row", "Status", "🟢 Listed" if a["status"] == "available" else "🔴 Sold")]
+    buttons = []
+    if a["status"] == "available":
+        buttons += [[Button.inline("✏️ Change price", f"wa_a_price_{a['id']}".encode(), style="primary"),
+                     Button.inline("🌍 Change country", f"wa_a_country_{a['id']}".encode(), style="primary")],
+                    [Button.inline("🗑️ Delete", f"wa_a_del_{a['id']}".encode(), style="danger")]]
+        back = "wa_a_list_0"
+    else:
+        order = await _c["orders"].find_one({"account_id": a["id"], "status": {"$ne": "cancelled"}})
+        if order:
+            rows.append(("row", "Buyer", f"`{order['user_id']}`"))
+            rows.append(("row", "Order", f"`#{order['id']}` · {order['status']}"))
+            buttons.append([Button.inline(f"🧾 Open order #{order['id']}", f"wa_a_ord_{order['id']}".encode(), style="primary")])
+        back = "wa_a_sold_0"
+    buttons.append(_back(back))
+    await event.edit(ui_theme.render("WhatsApp Number", rows, icon="📞"), buttons=buttons)
+
+
+async def _order_screen(event, order_id: int) -> None:
+    o = await _c["orders"].find_one({"id": order_id})
+    if o is None:
+        return await event.answer("Not found.", alert=True)
+    a = await _c["accounts"].find_one({"id": o["account_id"]}) or {}
+    rows = [("row", "Order", f"`#{o['id']}`"), ("row", "Status", o["status"]), ("row", "User", f"`{o['user_id']}`"),
+            ("row", "Number", f"`{a.get('full_number', '?')}`"), ("row", "Price", ui_theme.money(o["price"]))]
+    if o.get("otp"):
+        rows.append(("row", "OTP sent", f"`{o['otp']}`"))
+    buttons = []
+    if o["status"] in ("pending", "confirmed", "completed"):
+        buttons.append([Button.inline("🔑 Send OTP" if o["status"] != "completed" else "🔁 Send OTP again",
+                                      f"wa_a_otp_{o['id']}".encode(), style="success")])
+    if o["status"] in ("pending", "confirmed"):
+        buttons.append([Button.inline("❌ Cancel & refund", f"wa_a_oc_{o['id']}".encode(), style="danger")])
+    buttons.append(_back("wa_a_active"))
+    await event.edit(ui_theme.render("WhatsApp Order", rows, icon="🧾"), buttons=buttons)
+
+
+async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> None:
+    def num(prefix: str) -> int | None:
+        tail = data[len(prefix):]
+        return int(tail) if tail.isdigit() else None
+
+    if data == "wa_admin":
+        await _admin_home(event)
+    elif data == "wa_a_active":
+        orders = await _c["orders"].find({"status": {"$in": ["pending", "confirmed"]}}).sort("id", 1).to_list(length=None)
+        buttons = [[Button.inline(f"🧾 #{o['id']} · user {o['user_id']} · {ui_theme.money(o['price'])}",
+                                  f"wa_a_ord_{o['id']}".encode(), style="primary")] for o in orders[:30]]
+        buttons.append(_back())
+        text = ui_theme.render(f"Active Orders ({len(orders)})",
+                               [("text", "Waiting for the OTP. Tap an order to deliver it.")] if orders
+                               else [("text", "__No active orders.__")], icon="🔔")
+        await event.edit(text, buttons=buttons)
+    elif data.startswith("wa_a_list_") and num("wa_a_list_") is not None:
+        await _list_screen(event, "available", num("wa_a_list_"))
+    elif data.startswith("wa_a_sold_") and num("wa_a_sold_") is not None:
+        await _list_screen(event, "sold", num("wa_a_sold_"))
+    elif data.startswith("wa_a_item_") and num("wa_a_item_") is not None:
+        return await _item_screen(event, num("wa_a_item_"))
+    elif data.startswith("wa_a_ord_") and num("wa_a_ord_") is not None:
+        return await _order_screen(event, num("wa_a_ord_"))
+    elif data == "wa_a_add":
+        user_states[admin_id] = {"action": "wa_add"}
+        await event.respond(
+            "➕ **Add WhatsApp numbers**\n\nSend one number per line:\n"
+            "`<country> <full_number> <price>`\n\nExample:\n`India +919876543210 350`\n"
+            "`Colombia +573001234567 120`",
+            buttons=[_back("wa_admin", "✖️ Cancel")])
+    elif data.startswith("wa_a_price_") and num("wa_a_price_") is not None:
+        user_states[admin_id] = {"action": "wa_price", "id": num("wa_a_price_")}
+        await event.respond("✏️ Send the new price (number), e.g. `399`.", buttons=[_back("wa_admin", "✖️ Cancel")])
+    elif data.startswith("wa_a_country_") and num("wa_a_country_") is not None:
+        user_states[admin_id] = {"action": "wa_country", "id": num("wa_a_country_")}
+        await event.respond("🌍 Send the new country name, e.g. `India`.", buttons=[_back("wa_admin", "✖️ Cancel")])
+    elif data.startswith("wa_a_del_") and num("wa_a_del_") is not None:
+        aid = num("wa_a_del_")
+        await event.edit(f"🗑️ Delete number `#{aid}` permanently?",
+                         buttons=[[Button.inline("✅ Yes, delete", f"wa_a_delok_{aid}".encode(), style="danger")],
+                                  _back(f"wa_a_item_{aid}", "✖️ No")])
+    elif data.startswith("wa_a_delok_") and num("wa_a_delok_") is not None:
+        res = await _c["accounts"].delete_one({"id": num("wa_a_delok_"), "status": "available"})
+        await event.answer("🗑️ Deleted" if res.deleted_count else "Cannot delete (already sold?)", alert=not res.deleted_count)
+        return await _list_screen(event, "available", 0)
+    elif data.startswith("wa_a_otp_") and num("wa_a_otp_") is not None:
+        user_states[admin_id] = {"action": "wa_otp", "id": num("wa_a_otp_")}
+        await event.respond(f"🔑 Send the OTP for order `#{num('wa_a_otp_')}` (digits only).",
+                            buttons=[_back("wa_a_active", "✖️ Cancel")])
+    elif data.startswith("wa_a_oc_") and num("wa_a_oc_") is not None:
+        oid = num("wa_a_oc_")
+        await event.edit(f"❌ Cancel order `#{oid}`, refund the buyer and put the number back in stock?",
+                         buttons=[[Button.inline("✅ Yes, cancel", f"wa_a_ocok_{oid}".encode(), style="danger")],
+                                  _back(f"wa_a_ord_{oid}", "✖️ No")])
+    elif data.startswith("wa_a_ocok_") and num("wa_a_ocok_") is not None:
+        oid = num("wa_a_ocok_")
+        status, order = await cancel_order(oid)
+        if status == "ok":
+            try:
+                await event.client.send_message(order["user_id"], f"❌ Order #{oid} was cancelled. "
+                                                f"{ui_theme.money(order['price'])} is back in your wallet.")
+            except Exception:
+                pass
+        await event.answer("Cancelled & refunded" if status == "ok" else "Cannot cancel", alert=status != "ok")
+        return await _admin_home(event)
+    elif data == "wa_a_rules":
+        text = await get_rules()
+        await event.edit(f"📜 **Rules shown under every purchased number**\n\n{text[:2500]}"
+                         + ("\n\n…" if len(text) > 2500 else ""),
+                         buttons=[[Button.inline("✏️ Edit text", b"wa_a_rules_edit", style="success"),
+                                   Button.inline("♻️ Reset default", b"wa_a_rules_reset", style="danger")], _back()])
+    elif data == "wa_a_rules_edit":
+        user_states[admin_id] = {"action": "wa_rules"}
+        await event.respond("✏️ Send the new rules text. Bold/italic and emoji are kept; premium emoji are applied "
+                            "automatically.", buttons=[_back("wa_admin", "✖️ Cancel")])
+    elif data == "wa_a_rules_reset":
+        await set_rules(None)
+        await event.answer("Default rules restored")
+        return await admin_callback(event, "wa_a_rules", admin_id, user_states)
+    await event.answer()
+
+
+async def handle_text(event, state: dict, user_states: dict) -> None:
+    """Admin text input for the management screens (state actions wa_add / wa_price / wa_country / wa_otp / wa_rules)."""
+    admin_id = event.sender_id
+    action, text = state.get("action"), (event.message.text or "").strip()
+    done = [[Button.inline("📱 WhatsApp Management", b"wa_admin", style="primary")]]
+
+    if action == "wa_add":
+        ok, bad = [], []
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            parsed = parse_addwa("/addwa " + line.strip())
+            if isinstance(parsed, str):
+                bad.append(f"• `{line.strip()[:60]}`")
+                continue
+            acc = await add_account(*parsed, admin_id)
+            (ok if acc else bad).append(f"#{acc['id']} {parsed[1]}" if acc else f"• `{parsed[1]}` (already listed)")
+        user_states.pop(admin_id, None)
+        msg = f"✅ Added {len(ok)} number(s)." + ("\n" + "\n".join(ok[:20]) if ok else "")
+        if bad:
+            msg += "\n\n⚠️ Skipped:\n" + "\n".join(bad[:20])
+        return await event.respond(msg, buttons=done)
+
+    if action in ("wa_price", "wa_country"):
+        aid = state.get("id")
+        if action == "wa_price":
+            try:
+                price = round(float(text), 2)
+                if price <= 0:
+                    raise ValueError
+            except ValueError:
+                return await event.respond("❌ Send a number more than 0, e.g. `399`.")
+            update = {"price": price}
+        else:
+            if not text or len(text) > 40:
+                return await event.respond("❌ Send a short country name, e.g. `India`.")
+            update = {"country": text}
+        res = await _c["accounts"].update_one({"id": aid, "status": "available"}, {"$set": update})
+        user_states.pop(admin_id, None)
+        return await event.respond("✅ Updated." if res.matched_count else "❌ Not found or already sold.",
+                                   buttons=[[Button.inline("🔙 Number", f"wa_a_item_{aid}".encode(), style="primary")]] + done)
+
+    if action == "wa_otp":
+        oid = state.get("id")
+        if not text or len(text) > 20 or " " in text:
+            return await event.respond("❌ Send the OTP only, e.g. `847291`.")
+        status, order = await deliver_otp(oid, text)
+        if status != "ok":
+            user_states.pop(admin_id, None)
+            return await event.respond(f"❌ Cannot deliver ({status.replace('_', ' ')}).", buttons=done)
+        user_states.pop(admin_id, None)
+        try:
+            await event.client.send_message(
+                order["user_id"], f"🔑 **Your WhatsApp OTP**\n\n`{text}`\n\n"
+                                  f"__Order #{oid} · if it does not work, contact {_admin_username()}__")
+        except Exception:
+            return await event.respond("⚠️ OTP saved, but the user could not be messaged.", buttons=done)
+        return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order #{oid} completed.", buttons=done)
+
+    if action == "wa_rules":
+        if len(text) < 20:
+            return await event.respond("❌ That is too short. Send the full rules text.")
+        if len(text) > 7000:
+            return await event.respond("❌ Too long (max 7000 characters).")
+        await set_rules(text)
+        user_states.pop(admin_id, None)
+        return await event.respond("✅ Rules text saved. New buyers will see it under their number.", buttons=done)
 
 
 # ----------------------------------------------------------------------------

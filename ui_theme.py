@@ -333,6 +333,29 @@ def rich_confirm(country: str, price, stock: int) -> str:
     )
 
 
+def rich_welcome(name: str, user_id, admin: bool, balance, withdrawable=None, tg_stock: int = 0, wa_stock: int = 0) -> str:
+    """Account card shown on /start and in the main menu (real table)."""
+    import rich_ui
+    rows = [["🆔 User ID", f"`{user_id}`"],
+            ["🏅 Account Tier", "Admin 👑" if admin else "Member ⭐"],
+            ["💰 Available Balance", f"**{money(balance)}**"]]
+    if withdrawable is not None:
+        rows.append(["🏦 Withdrawable", money(withdrawable)])
+    return (
+        f"# 👋 Welcome back, {rich_ui.cell(name)}\n\n"
+        + rich_ui.table(["👤 Account Details", "💎 Status / Value"], rows, "ll")
+        + "\n\n<details><summary>⚡ **Live Stock & Services**</summary>\n\n"
+          f"- 🔐 **Telegram accounts** · `{tg_stock}` ready · instant OTP & 2FA\n"
+          f"- 📱 **WhatsApp numbers** · `{wa_stock}` ready · OTP delivered by admin\n"
+          "- 💳 **UPI & Binance deposits** · credited automatically\n\n</details>\n\n"
+          "<details><summary>🛡️ **Buyer Protection & Guarantees**</summary>\n\n"
+          "- ✅ OTP delivery is guaranteed on every order\n"
+          "- 🔒 Your payment is verified by the bot, never by hand\n"
+          "- 📞 Any problem? Use the Support button below\n\n</details>\n\n"
+          "> Select a service from the menu below to get started."
+    )
+
+
 def confirm_purchase(country: str, price, stock: int) -> str:
     return render(
         "Confirm Your Order",

@@ -268,6 +268,8 @@ def normalize_support_link(value: str):
 
     if raw.startswith("@") and len(raw) > 1:
         raw = f"https://t.me/{raw[1:]}"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", raw):      # bare username: vaultsupport
+        raw = f"https://t.me/{raw}"
     elif raw.lower().startswith("t.me/"):
         raw = "https://" + raw
 
@@ -999,6 +1001,25 @@ async def send_join_message(event):
         await event.respond(msg, buttons=buttons)
 
 # ---------- WELCOME / MAIN MENU ----------
+async def _account_card(user_id: int) -> str:
+    """Rich 'welcome back' account table (balance in rupees, tier, live stock)."""
+    try:
+        user = await users_col.find_one({"user_id": user_id}) or {}
+        ref_on = await is_referral_enabled()
+        try:
+            who = (await ctx()['client'].get_entity(user_id)).first_name or "there"
+        except Exception:
+            who = "there"
+        tg_stock = await accounts_col.count_documents({"status": "available"})
+        wa_stock = len(await wa_shop.available_accounts())
+        return ui_theme.rich_welcome(
+            who, user_id, await is_admin(user_id), user.get("balance", 0),
+            user.get("withdrawable_balance", 0) if ref_on else None, tg_stock, wa_stock)
+    except Exception:
+        logging.exception("account card failed")
+        return ""
+
+
 async def show_welcome_menu(event, user_id):
     welcome_msg = await menu_config.render("welcome", display_name=ctx()['display_name'])
     buttons = await menu_config.build_main_buttons(
@@ -1006,11 +1027,12 @@ async def show_welcome_menu(event, user_id):
         referral_on=await is_referral_enabled(),
         support_link=await get_support_link(),
     )
+    card = await _account_card(user_id)
 
     if isinstance(event, events.CallbackQuery.Event):
-        await event.edit(welcome_msg, buttons=buttons)
+        await rich_ui.present(event, welcome_msg, buttons, card or None)
     else:
-        await event.respond(welcome_msg, buttons=buttons)
+        await rich_ui.respond(event, welcome_msg, buttons, card or None)
 
 # ---------- MAIN MENU ----------
 async def _build_main_menu(user_id):
@@ -1020,18 +1042,18 @@ async def _build_main_menu(user_id):
         support_link=await get_support_link(),
     )
     msg = await menu_config.render("main_menu", display_name=ctx()['display_name'])
-    return msg, buttons
+    return msg, buttons, (await _account_card(user_id) or None)
 
 async def send_main_menu(event):
     user_id = event.sender_id
     if not await is_user_member(user_id):
         await send_join_message(event)
         return
-    msg, buttons = await _build_main_menu(user_id)
+    msg, buttons, card = await _build_main_menu(user_id)
     if isinstance(event, events.CallbackQuery.Event):
-        await event.edit(msg, buttons=buttons)
+        await rich_ui.present(event, msg, buttons, card)
     else:
-        await event.respond(msg, buttons=buttons)
+        await rich_ui.respond(event, msg, buttons, card)
 
 async def send_main_menu_new(event):
     """Always sends the main menu as a BRAND NEW message — never edits the
@@ -1041,8 +1063,9 @@ async def send_main_menu_new(event):
     if not await is_user_member(user_id):
         await send_join_message(event)
         return
-    msg, buttons = await _build_main_menu(user_id)
-    await ctx()['client'].send_message(event.chat_id, msg, buttons=buttons)
+    msg, buttons, card = await _build_main_menu(user_id)
+    if not (card and await rich_ui.send(event.chat_id, card, buttons)):
+        await ctx()['client'].send_message(event.chat_id, msg, buttons=buttons)
 
 # ---------- BROADCAST COMMAND ----------
 @bot.on(events.NewMessage(pattern=r'^/broadcast(?:$|\s)'))
@@ -1562,7 +1585,12 @@ async def callback_handler(event):
 
         # ---------- WHATSAPP ACCOUNTS ----------
         if data.startswith("wa_"):
-            await wa_shop.handle_callback(event, data, user_id)
+            await wa_shop.handle_callback(event, data, user_id, user_states)
+            return
+
+        if data == "support_unset":
+            await event.answer("Support link is not set (or invalid). Admin Panel → Settings → Support Link: "
+                               "send @username or a t.me link.", alert=True)
             return
 
         # ---------- INSTANT UPI (email verified) ----------
@@ -2370,6 +2398,7 @@ async def callback_handler(event):
                 [Button.inline("💰 Finance & Transactions", b"admin_cat_finance", style="primary")],
                 [Button.inline("⚙️ Bot Settings", b"admin_cat_settings", style="primary")],
                 [Button.inline("📝 Messages & Buttons", b"mc:home", style="primary")],
+                [Button.inline("📱 WhatsApp Management", b"wa_admin", style="success")],
             ]
             btns.append([Button.inline("🔙 Back", b"main", style="primary")])
             await event.edit("⚙️ **Admin Panel**\n\nChoose a category:", buttons=btns)
@@ -3773,6 +3802,9 @@ async def handle_message(event):
         await process_deposit_step(event)
     elif action == "upim_txn":
         await upi_mail.handle_txn_text(event, user_states)
+    elif action and action.startswith("wa_"):
+        if await is_admin(user_id):
+            await wa_shop.handle_text(event, state, user_states)
     elif action == "bnb_txn":
         await binance_pay.handle_txn_text(event, user_states)
     elif action == "bnb_rate":
@@ -4515,7 +4547,8 @@ async def main():
     premium_emoji.init(db, settings_col._col)
     logging.info("Premium emoji hooks: %s", premium_emoji.install())
     await premium_emoji.load()
-    wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids)
+    wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids,
+                 settings_col=settings_col._col)
     await wa_shop.ensure_indexes()
     wa_shop.register(bot)
     rich_ui.init(settings_col._col)

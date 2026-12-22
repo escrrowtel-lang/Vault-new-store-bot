@@ -122,6 +122,11 @@ async def send(chat_id: int, markdown: str, rows=None) -> int | None:
     kb = keyboard(rows)
     if rows and kb is None:
         return None
+    try:
+        import premium_emoji
+        markdown = premium_emoji.apply_markdown(markdown)
+    except Exception:
+        log.exception("premium emoji in rich message failed; sending normal emoji")
     payload = {"chat_id": chat_id, "rich_message": {"markdown": markdown}}
     if kb:
         payload["reply_markup"] = {"inline_keyboard": kb}
@@ -162,6 +167,14 @@ async def test(chat_id: int) -> tuple[bool, str]:
         _state["paused_until"] = 0.0
         return True, "Telegram accepted it. If you do not see a table, your Telegram app is too old."
     return False, f"{res.get('error_code')} {str(res.get('description'))[:200]}"
+
+
+async def respond(event, text: str, buttons, rich_md: str | None = None) -> None:
+    """Answer a normal message: rich version when possible, else the plain text."""
+    chat_id = getattr(event, "chat_id", None)
+    if rich_md and chat_id and await send(chat_id, rich_md, buttons):
+        return
+    await event.respond(text, buttons=buttons)
 
 
 async def present(event, text: str, buttons, rich_md: str | None = None) -> None:

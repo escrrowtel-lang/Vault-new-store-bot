@@ -193,8 +193,11 @@ async def build_main_buttons(*, is_admin: bool, referral_on: bool, support_link:
             continue
         if key == "support":
             if not support_link:
-                continue
-            btn = Button.url(_label(b), support_link, **_kwargs(b))
+                if not is_admin:
+                    continue                      # nothing to open for users; admins get a hint button
+                btn = Button.inline(_label(b), b"support_unset", **_kwargs(b))
+            else:
+                btn = Button.url(_label(b), support_link, **_kwargs(b))
         elif b.get("kind") == "custom":
             btn = Button.inline(_label(b), f"cbtn_{key}".encode(), **_kwargs(b))
         elif key in CALLBACKS:

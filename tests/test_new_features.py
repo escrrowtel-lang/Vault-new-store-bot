@@ -1067,14 +1067,16 @@ def test_wa_full_flow_and_commands():
         assert "🇨🇴 Colombia" in wa.list_rich(rows) and "+91 ******3210" in wa.list_rich(rows)
 
         status, order, acc = await wa.create_order(7, 1)
-        assert status == "ok" and order["id"] == 1 and order["status"] == "pending" and (await e.bal()) == 650
+        assert status == "ok" and order["id"] == 1 and order["status"] == "confirmed" and (await e.bal()) == 650
         assert (await wa.create_order(7, 1))[0] == "no_account" and (await e.bal()) == 650        # already sold
         assert (await wa.create_order(7, 2))[0] == "ok" and (await e.bal()) == 530
         assert (await wa.create_order(8, 99))[0] == "no_account"
-        assert (await cmd("/otp 1 123456"))[0].startswith("❌ Confirm the order first")
-        assert "confirmed" in (await cmd("/confirm 1"))[0]
-        assert log[-1][0] == 7 and "Order Confirmed" in log[-1][1] and "+919876543210" in log[-1][1]
-        assert "already confirmed" in (await cmd("/confirm 1"))[0]
+        assert "already confirmed" in (await cmd("/confirm 1"))[0]               # confirmed at purchase
+        old = await e.db["wa_orders"].find_one({"id": 2})                         # an old-style pending order
+        await e.db["wa_orders"].update_one({"id": 2}, {"$set": {"status": "pending"}})
+        assert (await cmd("/otp 2 123456"))[0].startswith("❌ Confirm the order first")
+        assert "confirmed" in (await cmd("/confirm 2"))[0]
+        assert log[-1][0] == 7 and "Order Confirmed" in log[-1][1] and "+573001234567" in log[-1][1]
         assert "completed" in (await cmd("/otp 1 847291"))[0]
         assert log[-1] == (7, log[-1][1]) and "847291" in log[-1][1]
         o = await e.db["wa_orders"].find_one({"id": 1})
@@ -1100,6 +1102,134 @@ def test_wa_not_enough_balance():
         assert (await wa.available_accounts())[0]["status"] == "available"
 
     run_sync(go())
+
+
+class CbEv(FakeCb):
+    def __init__(self, sender=1):
+        super().__init__()
+        self.sender_id, self.chat_id = sender, sender
+        self.sent, self.deleted = [], False
+        self.client = types.SimpleNamespace(send_message=self._send)
+        self.msgs = []
+
+    async def _send(self, to, text, buttons=None):
+        self.msgs.append((to, text, buttons))
+
+    async def respond(self, text, buttons=None):
+        self.sent.append(text)
+
+    async def delete(self):
+        self.deleted = True
+
+
+def test_wa_purchase_gives_number_and_rules_and_admin_otp_button():
+    e = WEnv()
+    rich_ui._state.update(enabled=False, paused_until=0.0)
+
+    async def go():
+        wa._c["settings"] = Col()
+        await wa.add_account("India", "+919876543210", 350.0, 1)
+        ev = CbEv(sender=7)
+        await wa.handle_callback(ev, "wa_ok_1", 7, {})
+        to_user = [m for m in ev.msgs if m[0] == 7]
+        assert "+919876543210" in to_user[0][1] and "Order Confirmed" in to_user[0][1] or "ORDER CONFIRMED" in to_user[0][1]
+        assert "Rules for whatsapp number" in to_user[1][1] and "Warm Up" in to_user[1][1]       # rules right below
+        admin_msg = [m for m in ev.msgs if m[0] == 1][0]
+        assert "+919876543210" in admin_msg[1] and admin_msg[2][0][0].data == b"wa_a_otp_1"
+        # editable rules
+        await wa.set_rules("my custom rules text for buyers")
+        assert await wa.get_rules() == "my custom rules text for buyers"
+        await wa.set_rules(None)
+        assert "Warm Up" in await wa.get_rules()
+
+    run_sync(go())
+
+
+def test_wa_admin_management_flow():
+    e = WEnv()
+    rich_ui._state.update(enabled=False, paused_until=0.0)
+    users = {}
+
+    async def go():
+        wa._c["settings"] = Col()
+        ev = FakeEv("India +919876543210 350\nColombia +573001234567 120\nbad line\nIndia +919876543210 350", sender=1)
+        await wa.handle_text(ev, {"action": "wa_add"}, users)
+        assert "Added 2" in ev.sent[0] and "Skipped" in ev.sent[0]
+        # non-admin cannot open the panel
+        ev = CbEv(sender=99)
+        await wa.handle_callback(ev, "wa_admin", 99, users)
+        assert ev.answers and "Unauthorized" in ev.answers[0]
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_admin", 1, users)               # rich off -> text edit
+        assert "WHATSAPP NUMBERS" in ev.edits[0][0].upper() and "`2`" in ev.edits[0][0]
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_a_list_0", 1, users)
+        assert "+919876543210" in ev.edits[0][0] and "+573001234567" in ev.edits[0][0]
+        # change price / country, then delete
+        for state, text in (({"action": "wa_price", "id": 1}, "399"), ({"action": "wa_country", "id": 1}, "Bharat")):
+            ev = FakeEv(text, sender=1)
+            await wa.handle_text(ev, state, users)
+            assert "Updated" in ev.sent[0]
+        ev = FakeEv("abc", sender=1)
+        await wa.handle_text(ev, {"action": "wa_price", "id": 1}, users)
+        assert "more than 0" in ev.sent[0]
+        a = await e.db["whatsapp_accounts"].find_one({"id": 1})
+        assert a["price"] == 399.0 and a["country"] == "Bharat"
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_a_delok_2", 1, users)
+        assert [x["id"] for x in await wa.available_accounts()] == [1]
+        # order: buy, deliver OTP via the panel state, cancel flow
+        status, order, _ = await wa.create_order(7, 1)
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_a_active", 1, users)
+        assert "#1" in ev.edits[0][1][0][0].text
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_a_otp_1", 1, users)
+        assert users[1] == {"action": "wa_otp", "id": 1}
+        ev = CbEv()
+        ev.message = types.SimpleNamespace(text="12 34")
+        ev2 = FakeEv("847291", sender=1)
+        ev2.client = types.SimpleNamespace(send_message=ev._send)
+        await wa.handle_text(ev2, users[1], users)
+        assert "completed" in ev2.sent[0] and (7, ) == (ev.msgs[0][0],) and "847291" in ev.msgs[0][1]
+        # sold list shows the sold number and its order
+        ev = CbEv()
+        await wa.handle_callback(ev, "wa_a_item_1", 1, users)
+        assert "Buyer" in ev.edits[0][0] and "completed" in ev.edits[0][0]
+        # rules editing
+        ev = FakeEv("Short", sender=1)
+        await wa.handle_text(ev, {"action": "wa_rules"}, users)
+        assert "too short" in ev.sent[0]
+        ev = FakeEv("**New rules** for every buyer, read them well", sender=1)
+        await wa.handle_text(ev, {"action": "wa_rules"}, users)
+        assert "saved" in ev.sent[0] and (await wa.get_rules()).startswith("**New rules**")
+
+    try:
+        run_sync(go())
+    finally:
+        rich_ui._state.update(enabled=True, paused_until=0.0)
+
+
+def test_rich_welcome_support_and_premium_markdown():
+    md = ui_theme.rich_welcome("Thakur | X", 8220538605, True, 250, 10, tg_stock=57, wa_stock=16)
+    assert "# 👋 Welcome back, Thakur / X" in md and "Admin 👑" in md and "**₹250**" in md and "| 🏦 Withdrawable | ₹10 |" in md
+    assert "<details><summary>" in md and "`57` ready" in md and "`16` ready" in md
+    assert "Withdrawable" not in ui_theme.rich_welcome("A", 1, False, 5, None)
+    # premium emoji inside rich markdown (code spans untouched)
+    _setup_pe({"💰": (555, "🔥")})
+    try:
+        out = pe.apply_markdown("| 💰 Balance | `💰` |")
+        assert "![🔥](tg://emoji?id=555) Balance" in out and "`💰`" in out
+        assert pe.apply_markdown("plain") == "plain"
+    finally:
+        _reset_pe()
+    # support button: hidden for users when unset, a hint button for admins
+    make_menu()
+    rows = run_sync(mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None))
+    assert "📞 Support" not in [b.text for r in rows for b in r]
+    rows = run_sync(mc.build_main_buttons(is_admin=True, referral_on=False, support_link=None))
+    sup = [b for r in rows for b in r if "Support" in b.text][0]
+    assert sup.data == b"support_unset"
 
 
 if __name__ == "__main__":

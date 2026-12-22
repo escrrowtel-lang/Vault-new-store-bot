@@ -202,6 +202,21 @@ def extract_pairs(text: str, entities) -> list[tuple[str, int, str]]:
     return list(pairs.values())
 
 
+def apply_markdown(md: str) -> str:
+    """Rich-message markdown: swap mapped normal emoji for premium ones ( ![e](tg://emoji?id=..) ).
+    Code spans and link targets are left alone."""
+    if not md or not active():
+        return md
+    keys = sorted(_state["map"], key=len, reverse=True)
+    pat = re.compile("|".join(re.escape(k) for k in keys))
+
+    def swap(chunk: str) -> str:
+        return pat.sub(lambda m: f"![{_state['map'][m.group(0)][1]}](tg://emoji?id={_state['map'][m.group(0)][0]})", chunk)
+
+    parts = re.split(r"(`[^`\n]*`|!\[[^\]]*\]\([^)]*\)|\]\([^)]*\))", md)
+    return "".join(p if i % 2 else swap(p) for i, p in enumerate(parts))
+
+
 # ----------------------------------------------------------------------------
 # Buttons
 # ----------------------------------------------------------------------------
