@@ -2019,9 +2019,23 @@ async def callback_handler(event):
             retail_price = state.get("retail_price", price)  # what the end-user pays
 
             user = await users_col.find_one({"user_id": user_id})
-            balance = user["balance"] if user else 0
+            try:
+                balance = float((user or {}).get("balance") or 0)
+            except (TypeError, ValueError):
+                balance = 0.0
             if balance < retail_price:
-                await event.answer("❌ Insufficient balance!", alert=True)
+                short = round(retail_price - balance, 2)
+                await event.answer(f"❌ Insufficient balance!\nPrice ₹{retail_price:g} · your balance ₹{balance:g}\n"
+                                   f"Add ₹{short:g} more to buy this.", alert=True)
+                try:
+                    await event.respond(
+                        ui_theme.render("Insufficient Balance", [
+                            ("text", f"Price: ₹{retail_price:g}"), ("text", f"Your balance: ₹{balance:g}"),
+                            ("text", f"Please add at least **₹{short:g}** and try again.")], icon="⚠️"),
+                        buttons=[[Button.inline("💳 Add Credit", b"deposit", style="success")],
+                                 [Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
+                except Exception:
+                    pass
                 return
 
             cursor = accounts_col.find({"country": country, "status": "available", "price": price})
@@ -2068,7 +2082,7 @@ async def callback_handler(event):
             phone = acc["phone"]
             twofa_password = acc.get("twofa_password")
 
-            old_withdrawable = user.get('withdrawable_balance', 0) if user else 0
+            old_withdrawable = float((user or {}).get('withdrawable_balance') or 0)
             new_withdrawable = max(0, old_withdrawable - retail_price)
             deduct_result = await users_col.update_one(
                 {"user_id": user_id, "balance": {"$gte": retail_price}},

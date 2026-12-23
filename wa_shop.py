@@ -59,23 +59,31 @@ def mask_number(full_number: str) -> str:
 
 
 def parse_addwa(text: str):
-    """'/addwa South Africa +27123456789 150' -> (country, number, price) or an error string."""
-    parts = text.split()[1:]
+    """'/addwa South Africa +27123456789 150' -> (country, number, price) or an error string.
+
+    Forgiving on purpose: the number may be written with spaces / dashes / brackets ('+91 98765 43210'), without the
+    leading '+', or inside backticks; a ₹ sign or a comma in the price is fine."""
+    parts = text.replace("`", " ").replace("*", " ").split()[1:]
+    usage = "Usage: `<country> <full_number> <price>`\nExample: `India +919876543210 350`"
     if len(parts) < 3:
-        return "Usage: `/addwa <country> <full_number> <price>`\nExample: `/addwa India +919876543210 350`"
+        return usage
     try:
-        price = float(parts[-1])
+        price = float(parts[-1].replace("₹", "").replace(",", ""))
     except ValueError:
-        return "❌ Price must be a number, e.g. `350`."
+        return "Price must be a number at the end of the line, e.g. `350`."
     if price <= 0:
-        return "❌ Price must be more than 0."
-    number = parts[-2]
-    if not NUMBER_RE.match(number):
-        return "❌ The number must be in international format, e.g. `+919876543210`."
-    country = " ".join(parts[:-2]).strip()
+        return "Price must be more than 0."
+    rest = parts[:-1]
+    num_tokens = []
+    while rest and re.fullmatch(r"[+\d()\-.]+", rest[-1]):
+        num_tokens.insert(0, rest.pop())
+    country = " ".join(rest).strip()
+    digits = re.sub(r"\D", "", "".join(num_tokens))
     if not country:
-        return "❌ Country is missing."
-    return country, number, round(price, 2)
+        return "Country is missing. " + usage
+    if not (8 <= len(digits) <= 15):
+        return "The number must have 8-15 digits with the country code, e.g. `+919876543210`."
+    return country, "+" + digits, round(price, 2)
 
 
 DEFAULT_RULES = """📞 **Rules for whatsapp number** 📞
@@ -637,7 +645,8 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
 async def handle_text(event, state: dict, user_states: dict) -> None:
     """Admin text input for the management screens (state actions wa_add / wa_price / wa_country / wa_otp / wa_rules)."""
     admin_id = event.sender_id
-    action, text = state.get("action"), (event.message.text or "").strip()
+    action = state.get("action")
+    text = (getattr(event.message, "raw_text", None) or event.message.text or "").strip()   # raw: ignores bold / code styling
     done = [[Button.inline("📱 WhatsApp Management", b"wa_admin", style="primary")]]
 
     if action == "wa_add":
@@ -647,7 +656,7 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
                 continue
             parsed = parse_addwa("/addwa " + line.strip())
             if isinstance(parsed, str):
-                bad.append(f"• `{line.strip()[:60]}`")
+                bad.append(f"• `{line.strip()[:60]}` - {parsed.splitlines()[0]}")
                 continue
             acc = await add_account(*parsed, admin_id)
             (ok if acc else bad).append(f"#{acc['id']} {parsed[1]}" if acc else f"• `{parsed[1]}` (already listed)")

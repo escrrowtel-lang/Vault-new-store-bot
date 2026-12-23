@@ -1217,7 +1217,11 @@ def test_wa_helpers():
     assert wa.mask_number("+573001234567") == "+57 ******4567"
     assert wa.parse_addwa("/addwa India +919876543210 350") == ("India", "+919876543210", 350.0)
     assert wa.parse_addwa("/addwa South Africa +27123456789 99.5") == ("South Africa", "+27123456789", 99.5)
-    for bad in ("/addwa", "/addwa India 9876543210 350", "/addwa India +919876543210 abc", "/addwa India +919876543210 0"):
+    assert wa.parse_addwa("/addwa India 9876543210 350") == ("India", "+9876543210", 350.0)      # '+' is optional
+    assert wa.parse_addwa("/addwa India +91 98765 43210 ₹1,350") == ("India", "+919876543210", 1350.0)
+    assert wa.parse_addwa("/addwa South Africa `+27123456789` 99") == ("South Africa", "+27123456789", 99.0)
+    for bad in ("/addwa", "/addwa India 123 350", "/addwa +919876543210 350", "/addwa India +919876543210 abc",
+                "/addwa India +919876543210 0"):
         assert isinstance(wa.parse_addwa(bad), str), bad
     assert "confirm" not in wa.confirmed_text(None).lower() or "Order Confirmed" in wa.confirmed_text(None)
     assert "`+91" in wa.confirmed_text("+91")
