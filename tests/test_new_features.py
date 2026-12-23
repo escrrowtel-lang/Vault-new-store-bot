@@ -723,6 +723,81 @@ def test_binance_pay_rejections():
     run_sync(go())
 
 
+def test_binance_manual_screenshot_flow():
+    e = BEnv()
+    sent, replies, answers, edits = [], [], [], []
+
+    class Client:
+        async def send_file(self, chat, media, caption=None, buttons=None):
+            sent.append((chat, caption, buttons))
+
+    class Ev:
+        def __init__(self, text="", photo=False, sender=1, data=None):
+            self.sender_id, self.client = sender, Client()
+            self.message = types.SimpleNamespace(text=text, photo="P" if photo else None, media="M" if photo else None)
+
+        async def get_sender(self):
+            return types.SimpleNamespace(first_name="Ravi", last_name=None)
+
+        async def respond(self, text, buttons=None):
+            replies.append(text)
+
+        async def answer(self, text=None, alert=False):
+            answers.append(text)
+
+        async def get_message(self):
+            return types.SimpleNamespace(text="CARD")
+
+        async def edit(self, text, buttons=None):
+            edits.append(text)
+
+    async def admin_ids():
+        return [900]
+
+    async def is_admin(uid):
+        return uid == 900
+
+    bp._c["admin_ids"], bp._c["log_chat"] = admin_ids, lambda: -100123
+
+    async def go():
+        users = {}
+        d = await bp.start_deposit(1, 100)
+        did = str(d["_id"])
+        await bp.start_manual(Ev(), 1, users, did)
+        assert users[1]["action"] == "bnb_manual"
+        await bp.handle_manual(Ev("hello"), users)                                   # text before photo
+        assert users[1]["step"] == "photo" and "screenshot" in replies[-1]
+        await bp.handle_manual(Ev("", photo=True), users)                            # photo without order id
+        assert users[1]["step"] == "order_id"
+        await bp.handle_manual(Ev("x"), users)
+        assert "does not look like" in replies[-1] and 1 in users
+        await bp.handle_manual(Ev("ORDER000777"), users)
+        assert 1 not in users and "Sent for checking" in replies[-1]
+        assert [c for c, _, _ in sent] == [900, -100123] and "ORDER000777" in sent[0][1]
+        row = await bp._c["deposits"].find_one({"_id": d["_id"]})
+        assert row["status"] == "manual_pending"
+        await bp.handle_decision(Ev(), "bnb_ap_" + did, 5, is_admin)                 # not an admin
+        assert e.credited == []
+        await bp.handle_decision(Ev(), "bnb_ap_" + did, 900, is_admin)
+        assert e.credited and e.credited[0][:3] == (1, 100.0, "ORDER000777") and "APPROVED" in edits[-1]
+        await bp.handle_decision(Ev(), "bnb_ap_" + did, 900, is_admin)               # second click does nothing
+        assert len(e.credited) == 1
+        # photo + order id in the caption goes straight through; the same order id cannot be approved twice
+        d2 = await bp.start_deposit(2, 100)
+        users[2] = {"action": "bnb_manual", "dep_id": str(d2["_id"]), "step": "photo"}
+        await bp.handle_manual(Ev("ORDER000777", photo=True, sender=2), users)
+        await bp.handle_decision(Ev(), "bnb_ap_" + str(d2["_id"]), 900, is_admin)
+        assert len(e.credited) == 1 and "already used" in answers[-1]
+        # reject
+        d3 = await bp.start_deposit(3, 100)
+        users[3] = {"action": "bnb_manual", "dep_id": str(d3["_id"]), "step": "photo"}
+        await bp.handle_manual(Ev("ORDER000888", photo=True, sender=3), users)
+        await bp.handle_decision(Ev(), "bnb_rj_" + str(d3["_id"]), 900, is_admin)
+        assert (await bp._c["deposits"].find_one({"_id": d3["_id"]}))["status"] == "rejected"
+
+    run_sync(go())
+
+
 def test_binance_chain_flow():
     e = BEnv()
     tx = "a" * 40

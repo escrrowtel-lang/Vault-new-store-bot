@@ -279,11 +279,12 @@ _c: dict = {}
 
 
 def init(*, payments_col, deposits_col, settings_col, now, credit, notify_admins, render, min_deposit,
-         upi_on, start_upi=None):
+         upi_on, start_upi=None, log_chat=None, admin_ids=None):
     """credit(dep, label) -> bot.finalize_deposit_credit; render(key, **kw) -> awaitable str;
     upi_on() -> awaitable bool; start_upi(event, user_id, amount) -> awaitable."""
     _c.update(payments=payments_col, deposits=deposits_col, settings=settings_col, now=now, credit=credit,
-              notify=notify_admins, render=render, min_deposit=min_deposit, upi_on=upi_on, start_upi=start_upi)
+              notify=notify_admins, render=render, min_deposit=min_deposit, upi_on=upi_on, start_upi=start_upi,
+              log_chat=log_chat or (lambda: None), admin_ids=admin_ids)
 
 
 async def ensure_indexes() -> None:
@@ -440,6 +441,7 @@ async def _show_instructions(event, user_id: int, user_states: dict, amount: flo
     import ui_theme
     buttons = [r for r in (rich_ui.copy_row(("📋 Amount", dep["usdt"]), ("📋 Pay ID", pay_id())),
                            rich_ui.copy_row(("📋 Address", address()))) if r]
+    buttons.append([Button.inline("📸 Manual - send screenshot", f"bnb_manual_{dep['_id']}".encode(), style="primary")])
     buttons.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
     md = ui_theme.rich_binance(f"{round(float(amount), 2):g}", dep["usdt"], dep["rate"], coin(), pay_id(),
                                address(), network(), WINDOW_MINUTES)
@@ -485,6 +487,156 @@ async def handle_txn_text(event, user_states: dict) -> None:
     if not result.startswith(RETRY_PREFIXES):      # final answer -> done; otherwise keep waiting for another try
         user_states.pop(user_id, None)
     await event.respond(result, buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
+
+
+MANUAL = "manual_pending"
+_BACK = lambda: [[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]]
+
+
+async def start_manual(event, user_id: int, user_states: dict, dep_id: str) -> None:
+    """User tapped 'Manual - send screenshot' on the Binance screen."""
+    try:
+        oid = ObjectId(dep_id)
+    except Exception:
+        return await event.answer("Deposit not found.", alert=True)
+    dep = await _c["deposits"].find_one({"_id": oid, "user_id": user_id, "provider": PROVIDER})
+    if dep is None or dep.get("status") not in (PENDING, "expired"):
+        return await event.answer("This deposit is not waiting any more. Start a new one.", alert=True)
+    user_states[user_id] = {"action": "bnb_manual", "dep_id": dep_id, "step": "photo"}
+    await event.respond(
+        "📸 **Manual verification**\n\n"
+        f"Pay **{dep['usdt']} {coin()}** first, then send the **screenshot** of the payment here.\n"
+        "You can write the **Order ID** in the photo caption, or send it in the next message.\n"
+        "An admin will check it and credit your balance.",
+        buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
+    await event.answer()
+
+
+def _manual_caption(dep: dict, order_id: str, name: str) -> str:
+    return ("🪙 **Binance manual deposit - check needed**\n"
+            f"👤 {name} (`{dep['user_id']}`)\n"
+            f"💰 Amount: ₹{dep['amount']:g}  ·  expected **{dep['usdt']} {coin()}**\n"
+            f"🧾 Order ID: `{order_id}`\n"
+            f"🆔 Deposit: `{dep['_id']}`\n"
+            f"🕐 {_c['now']().strftime('%d/%m/%Y %H:%M:%S')} IST")
+
+
+async def handle_manual(event, user_states: dict) -> None:
+    """Photo (+ optional Order ID in caption), then the Order ID text. Then it goes to admins and the log channel."""
+    user_id = event.sender_id
+    state = user_states.get(user_id) or {}
+    try:
+        oid = ObjectId(state.get("dep_id"))
+    except Exception:
+        user_states.pop(user_id, None)
+        return await event.respond("❌ Session expired. Start the deposit again.", buttons=_BACK())
+    cancel = [[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]]
+    text = (event.message.text or "").strip()
+
+    if state.get("step") == "photo":
+        if not getattr(event.message, "photo", None):
+            return await event.respond("📸 Please send the payment **screenshot** as a photo.", buttons=cancel)
+        state["photo_msg"] = event.message
+        oid_txt = norm_id(text) if text else None
+        if not oid_txt:
+            state["step"] = "order_id"
+            return await event.respond("✅ Screenshot received.\n\n🧾 Now send the **Binance Pay Order ID** "
+                                       "(copy it exactly from the payment details).", buttons=cancel)
+        order_id = oid_txt
+    else:
+        order_id = norm_id(text)
+        if not order_id:
+            return await event.respond("❌ That does not look like an Order ID. Copy it exactly and send it again.",
+                                       buttons=cancel)
+
+    dep = await _c["deposits"].find_one_and_update(
+        {"_id": oid, "user_id": user_id, "provider": PROVIDER, "status": {"$in": [PENDING, "expired"]}},
+        {"$set": {"status": MANUAL, "manual_order_id": order_id, "manual_at": _c["now"]()}})
+    if dep is None:
+        user_states.pop(user_id, None)
+        return await event.respond("❌ Deposit not found or already processed.", buttons=_BACK())
+    dep = dict(dep)
+    dep["manual_order_id"] = order_id
+    user_states.pop(user_id, None)
+
+    sender = await event.get_sender()
+    name = " ".join(x for x in (getattr(sender, "first_name", None), getattr(sender, "last_name", None)) if x) or str(user_id)
+    caption = _manual_caption(dep, order_id, name)
+    buttons = [[Button.inline("✅ Approve", f"bnb_ap_{dep['_id']}".encode(), style="success"),
+                Button.inline("❌ Reject", f"bnb_rj_{dep['_id']}".encode(), style="danger")]]
+    photo = state["photo_msg"].media
+    targets = list(await _c["admin_ids"]()) if _c.get("admin_ids") else []
+    log_chat = _c["log_chat"]()
+    if log_chat:
+        targets.append(log_chat)
+    sent = 0
+    for chat in targets:
+        try:
+            await event.client.send_file(chat, photo, caption=caption, buttons=buttons)
+            sent += 1
+        except Exception as exc:
+            logging.warning("manual binance deposit: could not send to %s: %s", chat, exc)
+    if not sent:
+        await _c["notify"](caption)
+    await event.respond("✅ **Sent for checking.**\nAn admin will verify your payment and credit your balance soon.",
+                        buttons=_BACK())
+
+
+async def handle_decision(event, data: str, user_id: int, is_admin) -> None:
+    """Admin tapped Approve / Reject on a manual Binance deposit."""
+    if not await is_admin(user_id):
+        return await event.answer("❌ Unauthorized", alert=True)
+    approve = data.startswith("bnb_ap_")
+    try:
+        oid = ObjectId(data.split("_", 2)[2])
+    except Exception:
+        return await event.answer("Deposit not found.", alert=True)
+    dep = await _c["deposits"].find_one({"_id": oid, "provider": PROVIDER})
+    if dep is None or dep.get("status") != MANUAL:
+        return await event.answer("Already handled by another admin.", alert=True)
+    who = f"admin `{user_id}`"
+    stamp = _c["now"]().strftime("%d/%m/%Y %H:%M:%S")
+
+    async def _stamp(line: str):
+        try:
+            msg = await event.get_message()
+            await event.edit(((msg.text or "") if msg else "") + f"\n\n{line}\n🕐 {stamp} IST", buttons=None)
+        except Exception:
+            pass
+
+    if not approve:
+        done = await _c["deposits"].find_one_and_update(
+            {"_id": oid, "status": MANUAL}, {"$set": {"status": "rejected", "rejected_at": _c["now"]()}})
+        if done is None:
+            return await event.answer("Already handled by another admin.", alert=True)
+        await _stamp(f"❌ **REJECTED** by {who}")
+        try:
+            await event.client.send_message(
+                dep["user_id"], "❌ **Deposit rejected**\nWe could not verify your Binance payment. "
+                                "Contact support if you already paid.", buttons=_BACK())
+        except Exception:
+            pass
+        return await event.answer("Rejected")
+
+    ref = dep.get("manual_order_id") or str(oid)
+    try:                                   # the same Order ID can never be credited twice (auto or manual)
+        await _c["payments"].insert_one({"ref": ref, "used_deposit_id": None, "manual": True})
+    except DuplicateKeyError:
+        pass
+    claim = await _c["payments"].update_one({"ref": ref, "used_deposit_id": None}, {"$set": {"used_deposit_id": str(oid)}})
+    if claim.modified_count != 1:
+        return await event.answer("⚠️ This Order ID was already used for another deposit.", alert=True)
+    done = await _c["deposits"].find_one_and_update(
+        {"_id": oid, "status": MANUAL},
+        {"$set": {"status": "approved", "approved_at": _c["now"](), "approved_via": "binance_manual", "txn_id": ref}})
+    if done is None:
+        await _c["payments"].update_one({"ref": ref, "used_deposit_id": str(oid)}, {"$set": {"used_deposit_id": None}})
+        return await event.answer("Already handled by another admin.", alert=True)
+    dep = dict(done)
+    dep.update({"status": "approved", "txn_id": ref})
+    await _stamp(f"✅ **APPROVED** by {who}")
+    await _c["credit"](dep, f"Binance (manual) by {user_id}")
+    await event.answer("✅ Credited")
 
 
 RETRY_PREFIXES = ("🕓", "⏳", "❌ That does not look like", "⚠️")
@@ -548,6 +700,11 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict, is_
         except MessageNotModifiedError:
             pass
         return await event.answer()
+
+    if data.startswith("bnb_manual_"):
+        return await start_manual(event, user_id, user_states, data[len("bnb_manual_"):])
+    if data.startswith(("bnb_ap_", "bnb_rj_")):
+        return await handle_decision(event, data, user_id, is_admin)
 
     if data in ("bnb_m_upi", "bnb_m_bnb"):
         method = "upi" if data == "bnb_m_upi" else "binance"

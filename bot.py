@@ -3829,6 +3829,8 @@ async def handle_message(event):
     elif action and action.startswith("wa_"):
         if await is_admin(user_id):
             await wa_shop.handle_text(event, state, user_states)
+    elif action == "bnb_manual":
+        await binance_pay.handle_manual(event, user_states)
     elif action == "bnb_txn":
         await binance_pay.handle_txn_text(event, user_states)
     elif action == "bnb_rate":
@@ -4600,6 +4602,7 @@ async def main():
         now=now_ist, credit=lambda dep, label: finalize_deposit_credit(dep, approver_label=label),
         notify_admins=_notify_admins, render=menu_config.render, min_deposit=lambda: MIN_DEPOSIT,
         upi_on=upi_mail.is_on, start_upi=upi_mail.start_flow,
+        log_chat=lambda: LOGS_CHANNEL_ID, admin_ids=get_all_admin_ids,
     )
     await binance_pay.ensure_indexes()
 
