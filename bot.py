@@ -4555,6 +4555,35 @@ async def start_cmd(event):
     await show_welcome_menu(event, user_id)
 
 
+# ---------- COMMAND MENU (the "/" list on the left of the message box) ----------
+USER_COMMANDS = [("start", "🏠 Open the main menu")]
+ADMIN_COMMANDS = USER_COMMANDS + [
+    ("info", "ℹ️ User info (admin)"), ("broadcast", "📣 Broadcast (admin)"), ("addwa", "➕ Add WhatsApp number"),
+    ("listwa", "📋 List WhatsApp numbers"), ("confirm", "✅ Confirm WhatsApp order"),
+    ("otp", "🔑 Send WhatsApp OTP"), ("cancelwa", "❌ Cancel WhatsApp order"),
+]
+
+
+async def setup_command_menu():
+    """Users see /start; admins also see the admin commands. Never stops the bot from starting."""
+    from telethon.tl import functions, types as tl_types
+    try:
+        def cmds(rows):
+            return [tl_types.BotCommand(command=c, description=d[:256]) for c, d in rows]
+        await bot(functions.bots.SetBotCommandsRequest(
+            scope=tl_types.BotCommandScopeDefault(), lang_code="", commands=cmds(USER_COMMANDS)))
+        for admin in await get_all_admin_ids():
+            try:
+                peer = await bot.get_input_entity(admin)
+                await bot(functions.bots.SetBotCommandsRequest(
+                    scope=tl_types.BotCommandScopePeer(peer=peer), lang_code="", commands=cmds(ADMIN_COMMANDS)))
+            except Exception as exc:
+                logging.info("admin command menu skipped for %s: %s", admin, exc)
+        logging.info("Command menu set")
+    except Exception as exc:
+        logging.warning("Could not set the command menu: %s", exc)
+
+
 # ---------- MAIN ----------
 async def main():
     if not BOT_TOKEN:
@@ -4599,6 +4628,7 @@ async def main():
     rich_ui.init(settings_col._col)
     await rich_ui.load()
     rich_ui.install()
+    asyncio.create_task(setup_command_menu())
 
     async def _notify_admins(text):
         for admin in await get_all_admin_ids():

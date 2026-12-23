@@ -458,8 +458,12 @@ async def _theme(event):
     srow = [_b(("✅ " if k == ui_theme.STYLE else "") + k.title(), f"pe:st:{k}") for k in ui_theme.STYLES]
     rich_row = [_b(f"📊 Rich tables: {'🟢 ON' if rich_ui._state['enabled'] else '🔴 OFF'}", "pe:rich"),
                 _b("🧪 Test", "pe:richtest")]
+    err = rich_ui._state.get("last_error") or ""
+    paused = rich_ui._state.get("paused_until", 0) > __import__("time").time()
+    status = ("\n🔴 Rich tables are paused for a few minutes after a hard error." if paused else "") + \
+             (f"\n⚠️ Last rich-table problem: `{err[:150]}`" if err else "")
     await _edit(event, f"🎨 **Theme**\n{ui_theme.LINE}\n{preview}\n{ui_theme.LINE}\n"
-                       "__Pick a layout. Divider applies to the Lines layout, the bullet to Elegant and Lines.__",
+                       "__Pick a layout. Divider applies to the Lines layout, the bullet to Elegant and Lines.__" + status,
                 [rich_row, srow] + drows + [brow[:4], brow[4:]] + [[_b("🔙 Back", "pe:home")]])
 
 
