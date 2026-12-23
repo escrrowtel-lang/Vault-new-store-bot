@@ -108,6 +108,36 @@ def _style_of(btn) -> tuple[str | None, str | None]:
     return name, (str(icon) if icon else None)
 
 
+def _payload(b) -> tuple[str, object] | None:
+    """('callback_data'|'url'|'copy_text', value) for any Telethon button flavour (old wrapper, raw TL type, new
+    KeyboardInlineButton ...). Probes the usual attribute names, then the object's own dict."""
+    inner = getattr(b, "button", None)
+    for obj in (b, inner):
+        if obj is None:
+            continue
+        for name in ("data", "callback_data", "payload"):
+            val = getattr(obj, name, None)
+            if val is not None:
+                return "callback_data", val
+        if getattr(obj, "copy_text", None):
+            return "copy_text", obj.copy_text
+        if getattr(obj, "url", None):
+            return "url", obj.url
+    for obj in (b, inner):
+        try:
+            d = obj.to_dict() if hasattr(obj, "to_dict") else dict(vars(obj))
+        except Exception:
+            continue
+        for name in ("data", "callback_data", "payload"):
+            if d.get(name) is not None:
+                return "callback_data", d[name]
+        if d.get("copy_text"):
+            return "copy_text", d["copy_text"]
+        if d.get("url"):
+            return "url", d["url"]
+    return None
+
+
 def keyboard(rows) -> list[list[dict]] | None:
     """Convert Telethon button rows to inline_keyboard. Returns None if a button cannot be converted."""
     out = []
@@ -115,15 +145,18 @@ def keyboard(rows) -> list[list[dict]] | None:
         line = []
         for b in (row if isinstance(row, (list, tuple)) else [row]):
             item = {"text": b.text}
-            if getattr(b, "data", None) is not None:
-                data = b.data.decode() if isinstance(b.data, (bytes, bytearray)) else str(b.data)
-                item["callback_data"] = data
-            elif getattr(b, "copy_text", None):
-                item["copy_text"] = {"text": b.copy_text}
-            elif getattr(b, "url", None):
-                item["url"] = b.url
-            else:
+            found = _payload(b)
+            if found is None:
+                log.warning("rich keyboard: unknown button %s with fields %s", type(b).__name__,
+                            sorted(getattr(b, "__dict__", {}) or dir(b))[:40])
                 return None
+            kind, val = found
+            if kind == "callback_data":
+                item["callback_data"] = val.decode() if isinstance(val, (bytes, bytearray)) else str(val)
+            elif kind == "copy_text":
+                item["copy_text"] = {"text": getattr(val, "text", val) if not isinstance(val, str) else val}
+            else:
+                item["url"] = val
             style, icon = _style_of(b)
             if style:
                 item["style"] = style

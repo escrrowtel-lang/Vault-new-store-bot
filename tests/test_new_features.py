@@ -1527,6 +1527,25 @@ def test_user_control_balance_ban_and_lookup():
     run_sync(go())
 
 
+def test_rich_keyboard_accepts_unknown_button_classes():
+    class KeyboardInlineButton:                      # only exposes its fields through to_dict()
+        def __init__(self, text, **kw):
+            self.text, self._d = text, kw
+
+        def to_dict(self):
+            return dict(self._d)
+
+    class Wrapped:
+        def __init__(self, text, inner):
+            self.text, self.button = text, inner
+
+    kb = rich_ui.keyboard([[KeyboardInlineButton("A", callback_data=b"a1"), KeyboardInlineButton("B", url="https://x.y")],
+                           [Wrapped("C", types.SimpleNamespace(payload=b"c3"))]])
+    assert kb == [[{"text": "A", "callback_data": "a1"}, {"text": "B", "url": "https://x.y"}],
+                  [{"text": "C", "callback_data": "c3"}]]
+    assert rich_ui.keyboard([[KeyboardInlineButton("Z")]]) is None
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
