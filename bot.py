@@ -38,6 +38,7 @@ import menu_admin
 import upi_mail
 import binance_pay
 import sales_feed
+import user_control
 import rich_ui
 import wa_shop
 import premium_emoji
@@ -1558,6 +1559,10 @@ async def callback_handler(event):
         user_id = event.sender_id
         logging.info(f"Callback received: {data} from user {user_id}")
 
+        if user_control.is_banned(user_id) and not await is_admin(user_id):
+            await event.answer("🚫 You are blocked from using this bot.", alert=True)
+            return
+
         # Skip broadcast callbacks (handled separately)
         if data.startswith("broadcast_"):
             return
@@ -1600,6 +1605,11 @@ async def callback_handler(event):
         # ---------- INSTANT UPI (email verified) ----------
         if data.startswith("upim_"):
             await upi_mail.handle_callback(event, data, user_id, user_states, is_admin)
+            return
+
+        # ---------- USER CONTROL ----------
+        if data.startswith("uc_"):
+            await user_control.handle_callback(event, data, user_id, user_states)
             return
 
         # ---------- SALES PROOF CHANNEL ----------
@@ -2429,6 +2439,7 @@ async def callback_handler(event):
                 [Button.inline("⚙️ Bot Settings", b"admin_cat_settings", style="primary")],
                 [Button.inline("📝 Messages & Buttons", b"mc:home", style="primary")],
                 [Button.inline("📱 WhatsApp Management", b"wa_admin", style="success")],
+                [Button.inline("🎛 User Control", b"uc_home", style="success")],
             ]
             btns.append([Button.inline("🔙 Back", b"main", style="primary")])
             try:
@@ -3782,6 +3793,9 @@ async def process_deposit_step(event):
 async def handle_message(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
+    if user_control.is_banned(user_id) and not await is_admin(user_id):
+        await event.respond("🚫 You are blocked from using this bot.")
+        return
     if not await is_user_member(user_id):
         await send_join_message(event)
         return
@@ -3844,6 +3858,9 @@ async def handle_message(event):
     elif action and action.startswith("wa_"):
         if await is_admin(user_id):
             await wa_shop.handle_text(event, state, user_states)
+    elif action and action.startswith("uc_"):
+        if await is_admin(user_id):
+            await user_control.handle_text(event, state, user_states)
     elif action == "sf_chat":
         if await is_admin(user_id):
             await sales_feed.handle_text(event, user_states)
@@ -4523,6 +4540,9 @@ async def info_cmd(event):
 async def start_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
+    if user_control.is_banned(user_id) and not await is_admin(user_id):
+        await event.respond("🚫 You are blocked from using this bot.")
+        return
     args = event.message.text.split()
     referrer_id = None
     if len(args) > 1 and args[1].startswith('ref'):
@@ -4620,6 +4640,9 @@ async def main():
     premium_emoji.init(db, settings_col._col)
     logging.info("Premium emoji hooks: %s", premium_emoji.install())
     await premium_emoji.load()
+    user_control.init(users_col=users_col, adjustments_col=balance_adjustments_col, orders_col=orders_col,
+                      deposits_col=deposits_col, now=now_ist, is_admin=is_admin, display_name=get_display_name)
+    await user_control.load_banned()
     sales_feed.init(settings_col=settings_col._col, now=now_ist, client_getter=lambda: bot)
     wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids,
                  settings_col=settings_col._col)

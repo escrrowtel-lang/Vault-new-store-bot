@@ -1465,6 +1465,68 @@ def test_sales_feed_masks_number_and_posts():
     run_sync(go())
 
 
+def test_user_control_balance_ban_and_lookup():
+    import user_control as uc
+    users, adj, orders, deps = Col(), Col(), Col(), Col()
+    sent, replies = [], []
+
+    async def is_admin(uid):
+        return uid == 900
+
+    async def name(uid):
+        return "Ravi (@ravi)"
+
+    uc.init(users_col=users, adjustments_col=adj, orders_col=orders, deposits_col=deps,
+            now=lambda: datetime(2026, 12, 23), is_admin=is_admin, display_name=name)
+
+    class Client:
+        async def send_message(self, uid, msg):
+            sent.append((uid, msg))
+
+        async def get_entity(self, who):
+            return types.SimpleNamespace(id=555 if who == "ravi_1" else 0)
+
+    class Ev:
+        def __init__(self, text="", fwd=None, sender=900):
+            self.sender_id, self.client = sender, Client()
+            self.message = types.SimpleNamespace(text=text, fwd_from=fwd)
+
+        async def respond(self, text, buttons=None):
+            replies.append(text)
+
+    async def go():
+        assert uc.parse_amount("₹1,250.5") == 1250.5 and uc.parse_amount("-5") is None and uc.parse_amount("x") is None
+        assert await uc.resolve_target(Ev("123456789")) == 123456789
+        assert await uc.resolve_target(Ev("@ravi_1")) == 555
+        fwd = types.SimpleNamespace(from_id=types.SimpleNamespace(user_id=777))
+        assert await uc.resolve_target(Ev("", fwd)) == 777
+        assert await uc.resolve_target(Ev("hello there")) is None
+        await users.insert_one({"user_id": 42, "balance": 100.0})
+        ok, bal = await uc.adjust_balance(42, 50, 900)
+        assert ok and bal == 150.0
+        ok, bal = await uc.adjust_balance(42, -500, 900)                       # cannot go below zero
+        assert not ok and bal == 150.0
+        ok, bal = await uc.adjust_balance(42, -150, 900)
+        assert ok and bal == 0.0 and len(adj.docs) == 2
+        plain, md, buttons = await uc._card(42)
+        assert "`42`" in md and "Active" in md and len(buttons) == 4
+        await uc.set_ban(42, True)
+        assert uc.is_banned(42) and (await users.find_one({"user_id": 42}))["banned"] is True
+        assert "Banned" in (await uc._card(42))[1]
+        BANNED = uc.BANNED
+        BANNED.clear()
+        await uc.load_banned()
+        assert uc.is_banned(42)
+        await uc.set_ban(42, False)
+        assert not uc.is_banned(42)
+        # the amount flow notifies the user
+        st = {"action": "uc_amount", "uid": 42, "sign": 1}
+        await uc.handle_text(Ev("20"), st, {900: st})
+        assert sent and sent[-1][0] == 42 and "+" in sent[-1][1]
+
+    run_sync(go())
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
