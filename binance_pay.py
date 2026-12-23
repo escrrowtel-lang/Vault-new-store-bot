@@ -445,7 +445,9 @@ async def _show_instructions(event, user_id: int, user_states: dict, amount: flo
     buttons.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
     md = ui_theme.rich_binance(f"{round(float(amount), 2):g}", dep["usdt"], dep["rate"], coin(), pay_id(),
                                address(), network(), WINDOW_MINUTES)
-    await rich_ui.respond(event, text, buttons, md)
+    html = ui_theme.html_binance(f"{round(float(amount), 2):g}", dep["usdt"], dep["rate"], coin(), pay_id(),
+                                 address(), network(), WINDOW_MINUTES)
+    await rich_ui.respond(event, text, buttons, md, html, html_rows=[buttons[-2], buttons[-1]])
 
 
 async def start_flow(event, user_id: int, user_states: dict, amount: float) -> None:

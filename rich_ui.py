@@ -138,6 +138,70 @@ def _payload(b) -> tuple[str, object] | None:
     return None
 
 
+import html as _html
+import re as _re
+
+
+def esc(value) -> str:
+    return _html.escape(str(value), quote=True)
+
+
+def when(dt, fmt: str = "dt") -> str:
+    """A date-time that Telegram shows in the READER's time zone and language (markdown inline element)."""
+    try:
+        import zoneinfo
+        ts = int(dt.replace(tzinfo=dt.tzinfo or zoneinfo.ZoneInfo("Asia/Calcutta")).timestamp())
+    except Exception:
+        return dt.strftime("%d %b %Y %H:%M")
+    return f"![{dt.strftime('%d %b %H:%M')}](tg://time?unix={ts}&format={fmt})"
+
+
+def details(summary: str, body_md: str, opened: bool = False) -> str:
+    """Collapsible section (markdown): tap to open."""
+    return f"<details{' open' if opened else ''}><summary>{esc(summary)}</summary>\n\n{body_md}\n\n</details>"
+
+
+def checklist(items, done: bool = True) -> str:
+    return "\n".join(f"- [{'x' if done else ' '}] {i}" for i in items)
+
+
+def tg_button(label: str, kind: str = "callback_data", value: str = "", style: str | None = None) -> str:
+    """In-text button (HTML rich messages only). kind: callback_data | url | copy_text."""
+    attr = {"callback_data": "data", "url": "url", "copy_text": "text"}[kind]
+    st = f' style="{style}"' if style in ("success", "danger", "primary", "link") else ""
+    return f'<tg-button type="{kind}" {attr}="{esc(value)}"{st}>{esc(label)}</tg-button>'
+
+
+def html_page(title: str, *, icon: str = "✨", intro: str | None = None, headers=None, rows=None, align=None,
+              notes=None, footer: str | None = None, buttons=None, extra: str = "") -> str:
+    """HTML twin of page(): bordered striped table, in-text button rows, collapsible extras.
+    rows hold ready HTML for each cell (use esc()/<b>/<code>); buttons = list of rows of tg_button() strings."""
+    out = [f"<h1>{icon} {esc(title)}</h1>"]
+    if intro:
+        out.append(f"<blockquote>{intro}</blockquote>")
+    if headers:
+        al = {"l": "left", "c": "center", "r": "right"}
+        al_list = [al[a] for a in (align or "l" * len(headers))]
+        t = ["<table bordered striped>", "<tr>" + "".join(f"<th>{esc(h)}</th>" for h in headers) + "</tr>"]
+        for r in rows or []:
+            t.append("<tr>" + "".join(f'<td align="{al_list[i]}">{c}</td>' for i, c in enumerate(r)) + "</tr>")
+        out.append("\n".join(t + ["</table>"]))
+    for n in notes or []:
+        out.append(f"<p>{n}</p>")
+    for row in buttons or []:
+        out.append('<tg-button-row align="center">' + "".join(row) + "</tg-button-row>")
+    if extra:
+        out.append(extra)
+    if footer:
+        out += ["<hr/>", f"<footer>{esc(footer)}</footer>"]
+    return "\n".join(out)
+
+
+def _degrade(text: str) -> str:
+    """Last resort: turn tg://emoji and tg://time images back into their plain alt text."""
+    return _re.sub(r"!\[([^\]]*)\]\(tg://(?:emoji|time)[^)]*\)", r"\1", text)
+
+
 def keyboard(rows) -> list[list[dict]] | None:
     """Convert Telethon button rows to inline_keyboard. Returns None if a button cannot be converted."""
     out = []
@@ -186,24 +250,27 @@ def _strip_button_look(kb) -> None:
             item.pop("icon_custom_emoji_id", None)
 
 
-async def _try_send(chat_id, markdown: str, kb, *, premium: bool = True, look: bool = True) -> tuple[dict, str]:
+async def _try_send(chat_id, body: str, kb, *, premium: bool = True, look: bool = True,
+                    is_html: bool = False) -> tuple[dict, str]:
     """One attempt. Returns (Telegram's answer, stage name). Stages degrade: full -> no button look -> no premium emoji."""
     if premium:
         try:
             import premium_emoji
-            markdown = premium_emoji.apply_markdown(markdown)
+            body = premium_emoji.apply_html(body) if is_html else premium_emoji.apply_markdown(body)
         except Exception:
             log.exception("premium emoji in rich message failed; sending normal emoji")
+    elif not is_html:
+        body = _degrade(body)
     kb = [[dict(i) for i in line] for line in kb] if kb else kb
     if kb and not look:
         _strip_button_look(kb)
-    payload = {"chat_id": chat_id, "rich_message": {"markdown": markdown}}
+    payload = {"chat_id": chat_id, "rich_message": {"html" if is_html else "markdown": body}}
     if kb:
         payload["reply_markup"] = {"inline_keyboard": kb}
     return await _post("sendRichMessage", payload), ("full" if premium and look else "plain-buttons" if premium else "plain-emoji")
 
 
-async def send(chat_id: int, markdown: str, rows=None) -> int | None:
+async def send(chat_id: int, markdown: str, rows=None, html: str | None = None, html_rows=None) -> int | None:
     """Send a rich message. Returns its message id, or None when the caller should use the plain screen."""
     if not enabled():
         _state["last_error"] = ("switched OFF in Theme" if not _state["enabled"] else
@@ -217,6 +284,18 @@ async def send(chat_id: int, markdown: str, rows=None) -> int | None:
         return None
     res, stage = {}, ""
     try:
+        if html:                                  # richest version first: in-text buttons, collapsible parts
+            hkb = keyboard(html_rows if html_rows is not None else rows) if (html_rows if html_rows is not None else rows) else None
+            for premium, look in ((True, True), (False, False)):
+                res, stage = await _try_send(chat_id, html, hkb, premium=premium, look=look, is_html=True)
+                if res.get("ok") or res.get("error_code") not in (400,):
+                    break
+                log.info("rich html refused at stage %s: %s", stage, str(res.get("description"))[:160])
+            if res.get("ok"):
+                mid = (res.get("result") or {}).get("message_id")
+                if mid:
+                    _sent.append((chat_id, mid))
+                return mid
         for premium, look in ((True, True), (True, False), (False, False)):
             res, stage = await _try_send(chat_id, markdown, kb, premium=premium, look=look)
             if res.get("ok") or res.get("error_code") not in (400,):
@@ -268,18 +347,20 @@ async def test(chat_id: int) -> tuple[bool, str]:
         return False, f"Network error ({type(exc).__name__})"
 
 
-async def respond(event, text: str, buttons, rich_md: str | None = None) -> None:
+async def respond(event, text: str, buttons, rich_md: str | None = None, html: str | None = None,
+                  html_rows=None) -> None:
     """Answer a normal message: rich version when possible, else the plain text."""
     chat_id = getattr(event, "chat_id", None)
-    if rich_md and chat_id and await send(chat_id, rich_md, buttons):
+    if rich_md and chat_id and await send(chat_id, rich_md, buttons, html, html_rows):
         return
     await event.respond(text, buttons=buttons)
 
 
-async def present(event, text: str, buttons, rich_md: str | None = None) -> None:
+async def present(event, text: str, buttons, rich_md: str | None = None, html: str | None = None,
+                  html_rows=None) -> None:
     """Show a screen for a button press: the rich version when possible, else edit the text message."""
     chat_id = getattr(event, "chat_id", None)
-    if rich_md and chat_id and await send(chat_id, rich_md, buttons):
+    if rich_md and chat_id and await send(chat_id, rich_md, buttons, html, html_rows):
         try:
             await event.delete()
         except Exception:

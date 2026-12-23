@@ -1550,6 +1550,50 @@ def test_rich_keyboard_accepts_unknown_button_classes():
     assert rich_ui.keyboard([[KeyboardInlineButton("Z")]]) is None
 
 
+def test_rich_html_inline_buttons_details_and_time():
+    import ui_theme
+    h = rich_ui.html_page("T", icon="✨", intro="hi", headers=["A", "B"], rows=[["1", "<b>2</b>"]], align="lr",
+                          buttons=[[rich_ui.tg_button("Copy", "copy_text", "a<b", "primary")]], extra="<details></details>",
+                          footer="f")
+    assert "<table bordered striped>" in h and '<td align="right"><b>2</b></td>' in h
+    assert '<tg-button-row align="center"><tg-button type="copy_text" text="a&lt;b" style="primary">Copy</tg-button>' in h
+    assert h.rstrip().endswith("<footer>f</footer>")
+    bn = ui_theme.html_binance("100", "1.2", "83", "USDT", "123", "TAddr", "TRC20", 20)
+    assert bn.count("<tg-button ") == 3 and "<details><summary>How to pay" in bn
+    assert "https://t.me/share/url?url=https%3A%2F%2Ft.me%2Fx" in ui_theme.html_referral("https://t.me/x", 10, 5, 1, 1, 5, 5, 50)
+    md = rich_ui.when(datetime(2026, 12, 23, 8, 0))
+    assert md.startswith("![23 Dec 08:00](tg://time?unix=") and md.endswith("&format=dt)")
+    assert rich_ui._degrade("a ![x](tg://emoji?id=1) b ![t](tg://time?unix=1&format=dt)") == "a x b t"
+    assert "- [x] one" in rich_ui.checklist(["one"])
+    pe._state.update(enabled=True, map={"🔥": (77, "🔥")})
+    try:
+        out = pe.apply_html('<p>🔥 hot <tg-button type="url" url="u">🔥 go</tg-button> <code>🔥</code></p>')
+    finally:
+        _reset_pe()
+    assert out.count('<tg-emoji emoji-id="77">') == 2 and "🔥 go</tg-button>" in out        # button label untouched
+
+
+def test_rich_send_prefers_html_then_markdown():
+    calls = []
+
+    async def fake(method, payload):
+        calls.append(payload["rich_message"])
+        if "html" in payload["rich_message"]:
+            return {"ok": False, "error_code": 400, "description": "Bad Request: unsupported tag"}
+        return {"ok": True, "result": {"message_id": 5}}
+
+    old = rich_ui._post
+    rich_ui._post = fake
+    try:
+        rich_ui._state.update(enabled=True, paused_until=0.0)
+        os.environ["BOT_TOKEN"] = "123:abc"
+        assert run_sync(rich_ui.send(1, "# md", None, "<h1>x</h1>")) == 5
+        assert [list(c)[0] for c in calls] == ["html", "html", "markdown"]
+        assert rich_ui.enabled()
+    finally:
+        rich_ui._post = old
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

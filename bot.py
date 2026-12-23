@@ -1893,11 +1893,13 @@ async def callback_handler(event):
                 [Button.inline("📜 Withdrawal History", b"my_withdrawals", style="primary")],
                 [Button.inline("🔙 Back", b"main", style="primary")]
             ]
+            html_rows = list(buttons)                    # the copy button lives inside the message in the html version
             copy = rich_ui.copy_row(("📋 Copy my link", ref_link))
             if copy and username:
                 buttons.insert(0, copy)
-            await rich_ui.present(event, text, buttons, ui_theme.rich_referral(
-                ref_link, cur_percent, cur_max, invited_count, paid_count, total_earned, withdrawable, min_wd))
+            stats_args = (ref_link, cur_percent, cur_max, invited_count, paid_count, total_earned, withdrawable, min_wd)
+            await rich_ui.present(event, text, buttons, ui_theme.rich_referral(*stats_args),
+                                  ui_theme.html_referral(*stats_args) if username else None, html_rows)
             await event.answer()
             return
 

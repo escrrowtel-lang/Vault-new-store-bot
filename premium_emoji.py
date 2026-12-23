@@ -310,6 +310,24 @@ def apply_markdown(md: str) -> str:
     return "".join(p if i % 2 else swap(p) for i, p in enumerate(parts))
 
 
+def apply_html(doc: str) -> str:
+    """Rich-message HTML: mapped normal emoji become <tg-emoji>. Tags, attribute values and button labels are skipped."""
+    if doc and "⟦ce:" in doc:
+        doc = TOKEN_RE.sub(lambda m: (f'<tg-emoji emoji-id="{m.group(1)}">{m.group(2)}</tg-emoji>' if _state["enabled"]
+                                      else m.group(2)), doc)
+    if not doc or not active():
+        return doc
+    keys = sorted(_state["map"], key=len, reverse=True)
+    pat = re.compile("|".join(re.escape(k) for k in keys))
+
+    def swap(chunk: str) -> str:
+        return pat.sub(lambda m: f'<tg-emoji emoji-id="{_state["map"][m.group(0)][0]}">{_state["map"][m.group(0)][1]}</tg-emoji>',
+                       chunk)
+
+    parts = re.split(r"(<tg-button\b[^>]*>.*?</tg-button>|<tg-emoji\b[^>]*>.*?</tg-emoji>|<[^>]+>)", doc, flags=re.S)
+    return "".join(p if i % 2 else swap(p) for i, p in enumerate(parts))
+
+
 # ----------------------------------------------------------------------------
 # Buttons
 # ----------------------------------------------------------------------------

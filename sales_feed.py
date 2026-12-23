@@ -70,8 +70,9 @@ def build(kind: str, country: str, phone: str, price, user_id: int, left=None) -
             ["👤 Buyer ID", f"`{user_id}`"], ["💰 Price", f"**{ui_theme.money(price)}**"]]
     if left is not None:
         rows.append(["📦 Stock left", str(left)])
+    md_rows = rows + [["🕐 Time", rich_ui.when(_c["now"]())]]
     md = rich_ui.page("New Sale", icon="✅", intro="Delivered instantly · verified sale", headers=["Detail", "Info"],
-                      rows=rows, align="ll", footer=f"{when} IST")
+                      rows=md_rows, align="ll", footer="Verified by the bot")
     plain = ui_theme.render("New Sale", [("text", f"{r[0]}: {r[1]}".replace("`", "").replace("**", "")) for r in rows],
                             footer=f"{when} IST", icon="✅")
     return md, plain

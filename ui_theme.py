@@ -301,6 +301,10 @@ def rich_buy_countries(rows) -> str:
         "Pick a country to browse accounts with **instant OTP & 2FA delivery**.\n\n"
         f"**📦 Available stock · {len(rows)} countries · {total} accounts**\n\n"
         + rich_ui.table(["#", "🌍 Country", "📦 Stock", "💰 From"], body, "cllr")
+        + "\n\n"
+        + rich_ui.details("How buying works", rich_ui.checklist([
+            "Pick a country and a price", "Confirm - the number is yours instantly",
+            "Receive the login code (OTP) right here", "2FA password is delivered with the number"]))
         + "\n\n_Tap a country below to see prices._"
     )
 
@@ -408,6 +412,45 @@ def rich_binance(amount, usdt, rate, coin, pay_id, address, network, minutes) ->
         headers=["Payment", "Details"], rows=rows, align="ll",
         notes=["1️⃣ Send **at least** the amount above.", "2️⃣ Send your **Order ID** here."],
         footer="Verified by the bot automatically - no waiting for an admin.")
+
+
+def html_binance(amount, usdt, rate, coin, pay_id, address, network, minutes):
+    """(html, keyboard-free) version of the Binance card with COPY buttons inside the message itself."""
+    import rich_ui as r
+    rows = [["💵 Deposit", f"<b>₹{r.esc(amount)}</b>"], ["🪙 Send exactly", f"<b>{r.esc(usdt)} {r.esc(coin)}</b>"],
+            ["💱 Rate", f"₹{r.esc(rate)} / {r.esc(coin)}"], ["⏱️ Time limit", f"{minutes} minutes"]]
+    copies = [r.tg_button("Copy amount", "copy_text", str(usdt), "primary")]
+    if pay_id:
+        rows.append(["⚡ Binance Pay ID", f"<code>{r.esc(pay_id)}</code>"])
+        copies.append(r.tg_button("Copy Pay ID", "copy_text", str(pay_id), "primary"))
+    second = []
+    if address:
+        rows.append([f"⛓️ {r.esc(network or 'Network')} address", f"<code>{r.esc(address)}</code>"])
+        second.append(r.tg_button("Copy address", "copy_text", str(address), "primary"))
+    how = ("<details><summary>How to pay</summary><ol>"
+           "<li>Open Binance and send <b>at least</b> the amount above.</li>"
+           "<li>Copy the <b>Order ID</b> (or the TXID for an on-chain transfer).</li>"
+           "<li>Send it here - the bot verifies it automatically.</li></ol></details>")
+    return r.html_page("Binance Deposit", icon="🪙", intro=r.esc("Pay in USDT - verified in seconds."),
+                       headers=["Payment", "Details"], rows=rows, align="ll", buttons=[copies, second] if second else [copies],
+                       extra=how, footer="No waiting for an admin - the payment is checked by the Binance API.")
+
+
+def html_referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_wd):
+    import rich_ui as r
+    rows = [["👥 Friends invited", f"<b>{invited}</b>"], ["✅ Bonus paid", f"<b>{paid}</b>"],
+            ["💎 Total earned", f"<b>{r.esc(money(earned))}</b>"], ["🏦 Withdrawable", r.esc(money(withdrawable))],
+            ["⬇️ Minimum withdrawal", r.esc(money(min_wd))]]
+    how = ("<details><summary>How it works</summary><ol><li>Share your link.</li>"
+           "<li>Your friend joins and makes a first deposit.</li>"
+           f"<li>You get <b>{percent}%</b> of it (up to {r.esc(money(max_bonus))}).</li></ol></details>")
+    return r.html_page("Referral Program", icon="🎁",
+                       intro=f"Earn <b>{percent}%</b> of every friend's <b>first deposit</b>.",
+                       headers=["Your stats", "Value"], rows=rows, align="lr",
+                       notes=["🔗 <b>Your link</b>", f"<code>{r.esc(link)}</code>"],
+                       buttons=[[r.tg_button("Copy my link", "copy_text", link, "primary"),
+                                 r.tg_button("Share", "url", "https://t.me/share/url?url=" + __import__("urllib.parse").parse.quote(str(link), safe=""), "success")]],
+                       extra=how, footer="Share your link and start earning!")
 
 
 def rich_admin_home(stats) -> str:
