@@ -1028,7 +1028,8 @@ async def show_welcome_menu(event, user_id):
         referral_on=await is_referral_enabled(),
         support_link=await get_support_link(),
     )
-    card = await _account_card(user_id)
+    # an admin-written welcome text (with its own premium emoji) is shown exactly as written, not replaced by the card
+    card = None if await menu_config.is_customized("welcome") else await _account_card(user_id)
 
     if isinstance(event, events.CallbackQuery.Event):
         await rich_ui.present(event, welcome_msg, buttons, card or None)
@@ -1043,6 +1044,8 @@ async def _build_main_menu(user_id):
         support_link=await get_support_link(),
     )
     msg = await menu_config.render("main_menu", display_name=ctx()['display_name'])
+    if await menu_config.is_customized("main_menu"):
+        return msg, buttons, None
     return msg, buttons, (await _account_card(user_id) or None)
 
 async def send_main_menu(event):

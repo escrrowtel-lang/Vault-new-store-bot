@@ -249,7 +249,11 @@ def _wrap_button_factory(orig):
         icon = kwargs.pop("icon_emoji", None)  # (doc_id, alt) for one specific button
         use = active() and icons_supported()
         doc = None
-        if use and icon:
+        if icon and _state["enabled"] and icons_supported():      # a button's own premium icon needs no emoji map
+            doc, alt = icon
+            if alt and text.startswith(alt):
+                text = text[len(alt):].lstrip()
+        elif use and icon:
             doc, alt = icon
             if alt and text.startswith(alt):
                 text = text[len(alt):].lstrip()

@@ -604,6 +604,29 @@ def test_pe_menu_button_icon():
         _reset_pe()
 
 
+def test_pe_button_icon_without_any_emoji_mapping_and_custom_welcome():
+    make_menu()
+    _setup_pe({})                                        # nothing mapped: only per-button icons are set
+    pe.install(FakeClient)
+
+    async def go():
+        assert not pe.active()
+        await mc.set_field("balance", "emoji", "💎")
+        await mc.set_field("balance", "icon_doc", 999)
+        rows = await mc.build_main_buttons(is_admin=False, referral_on=False, support_link=None)
+        assert rows[0][1].text == "My Balance" and rows[0][1].style.icon == 999
+        assert not await mc.is_customized("welcome")
+        await mc.save_template("welcome", "Hello {display_name}")
+        assert await mc.is_customized("welcome") and not await mc.is_customized("main_menu")
+        await mc.reset_template("welcome")
+        assert not await mc.is_customized("welcome")
+
+    try:
+        run_sync(go())
+    finally:
+        _reset_pe()
+
+
 def test_theme_configure_changes_cards_and_defaults():
     try:
         ui_theme.configure(divider="dots", bullet="✦", style="lines")

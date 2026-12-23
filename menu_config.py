@@ -136,6 +136,12 @@ async def get_template(key: str) -> str:
     return row["text"] if row and row.get("text") else DEFAULT_TEMPLATES[key]
 
 
+async def is_customized(key: str) -> bool:
+    """True when the admin saved their own text for this screen (then it must be shown as written)."""
+    row = await _cols["templates"].find_one({"key": key})
+    return bool(row and row.get("text"))
+
+
 async def render(key: str, **values) -> str:
     return fill(await get_template(key), **values)
 
