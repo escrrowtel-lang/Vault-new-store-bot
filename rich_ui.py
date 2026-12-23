@@ -18,7 +18,7 @@ from collections import deque
 
 log = logging.getLogger(__name__)
 
-_state = {"enabled": True, "paused_until": 0.0}
+_state = {"enabled": True, "paused_until": 0.0, "last_error": ""}
 _sent: deque = deque(maxlen=500)          # (chat_id, message_id) of rich messages we sent
 _cols: dict = {}
 
@@ -146,39 +146,58 @@ async def _post(method: str, payload: dict) -> dict:
             return await r.json(content_type=None)
 
 
+def _strip_button_look(kb) -> None:
+    for line in kb or []:
+        for item in line:
+            item.pop("style", None)
+            item.pop("icon_custom_emoji_id", None)
+
+
+async def _try_send(chat_id, markdown: str, kb, *, premium: bool = True, look: bool = True) -> tuple[dict, str]:
+    """One attempt. Returns (Telegram's answer, stage name). Stages degrade: full -> no button look -> no premium emoji."""
+    if premium:
+        try:
+            import premium_emoji
+            markdown = premium_emoji.apply_markdown(markdown)
+        except Exception:
+            log.exception("premium emoji in rich message failed; sending normal emoji")
+    kb = [[dict(i) for i in line] for line in kb] if kb else kb
+    if kb and not look:
+        _strip_button_look(kb)
+    payload = {"chat_id": chat_id, "rich_message": {"markdown": markdown}}
+    if kb:
+        payload["reply_markup"] = {"inline_keyboard": kb}
+    return await _post("sendRichMessage", payload), ("full" if premium and look else "plain-buttons" if premium else "plain-emoji")
+
+
 async def send(chat_id: int, markdown: str, rows=None) -> int | None:
     """Send a rich message. Returns its message id, or None when the caller should use the plain screen."""
     if not enabled():
         return None
     kb = keyboard(rows)
     if rows and kb is None:
+        _state["last_error"] = "a button type that rich messages cannot carry"
         return None
+    res, stage = {}, ""
     try:
-        import premium_emoji
-        markdown = premium_emoji.apply_markdown(markdown)
-    except Exception:
-        log.exception("premium emoji in rich message failed; sending normal emoji")
-    payload = {"chat_id": chat_id, "rich_message": {"markdown": markdown}}
-    if kb:
-        payload["reply_markup"] = {"inline_keyboard": kb}
-    try:
-        res = await _post("sendRichMessage", payload)
-        desc = str(res.get("description", "")).lower()
-        if not res.get("ok") and kb and any(w in desc for w in ("style", "icon", "button")):
-            for line in kb:                      # older servers may not know colours / icons
-                for item in line:
-                    item.pop("style", None)
-                    item.pop("icon_custom_emoji_id", None)
-            res = await _post("sendRichMessage", payload)
+        for premium, look in ((True, True), (True, False), (False, False)):
+            res, stage = await _try_send(chat_id, markdown, kb, premium=premium, look=look)
+            if res.get("ok") or res.get("error_code") not in (400,):
+                break
+            log.info("rich message refused at stage %s: %s", stage, str(res.get("description"))[:160])
     except Exception as exc:                      # never log the exception text: it can contain the bot token
         log.warning("rich message failed (%s); using plain text", type(exc).__name__)
-        _state["paused_until"] = time.time() + 600
+        _state["last_error"] = f"network error ({type(exc).__name__})"
+        _state["paused_until"] = time.time() + 120
         return None
     if not res.get("ok"):
-        log.warning("rich message refused: %s %s", res.get("error_code"), str(res.get("description"))[:160])
-        if res.get("error_code") in (400, 404, 405):
+        _state["last_error"] = f"{res.get('error_code')} {str(res.get('description'))[:160]}"
+        log.warning("rich message refused: %s", _state["last_error"])
+        if res.get("error_code") in (401, 404, 405):     # method unknown / bad token: stop trying for a while
             _state["paused_until"] = time.time() + 600
         return None
+    if stage != "full":
+        _state["last_error"] = f"worked only after dropping fancy parts ({stage})"
     mid = (res.get("result") or {}).get("message_id")
     if mid:
         _sent.append((chat_id, mid))
@@ -186,18 +205,30 @@ async def send(chat_id: int, markdown: str, rows=None) -> int | None:
 
 
 async def test(chat_id: int) -> tuple[bool, str]:
-    """Send a small table right now and report Telegram's exact answer (used by the admin test button)."""
+    """Send a screen like the real ones (premium emoji + coloured button) and report Telegram's exact answer."""
     if not _token():
         return False, "BOT_TOKEN is not set."
-    md = "# ✅ Rich message test\n\n" + table(["#", "Country", "Stock"], [[1, "🇮🇳 India", 5], [2, "🇨🇴 Colombia", 1]], "cll")
+    md = ("# 🛒 Rich message test\n\n"
+          + table(["#", "🌍 Country", "📦 Stock"], [[1, "🇮🇳 India", 5], [2, "🇨🇴 Colombia", 1]], "cll"))
     try:
-        res = await _post("sendRichMessage", {"chat_id": chat_id, "rich_message": {"markdown": md}})
+        from telethon import Button
+        kb = keyboard([[Button.inline("🔙 Back", b"noop", style="primary")]])
+    except Exception:
+        kb = None
+    try:
+        for premium, look in ((True, True), (True, False), (False, False)):
+            res, stage = await _try_send(chat_id, md, kb, premium=premium, look=look)
+            if res.get("ok"):
+                _state["paused_until"] = 0.0
+                _state["last_error"] = ""
+                note = "" if stage == "full" else f"\n⚠️ It only worked at stage '{stage}': Telegram refused the fancier version."
+                return True, "Telegram accepted it. If you do not see a table, your Telegram app is too old." + note
+            last = f"{res.get('error_code')} {str(res.get('description'))[:200]}"
+            if res.get("error_code") != 400:
+                break
+        return False, last
     except Exception as exc:
         return False, f"Network error ({type(exc).__name__})"
-    if res.get("ok"):
-        _state["paused_until"] = 0.0
-        return True, "Telegram accepted it. If you do not see a table, your Telegram app is too old."
-    return False, f"{res.get('error_code')} {str(res.get('description'))[:200]}"
 
 
 async def respond(event, text: str, buttons, rich_md: str | None = None) -> None:

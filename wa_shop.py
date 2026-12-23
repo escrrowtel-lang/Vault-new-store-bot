@@ -31,6 +31,7 @@ from pymongo.errors import DuplicateKeyError
 from telethon import Button, events
 
 import rich_ui
+import sales_feed
 import ui_theme
 
 log = logging.getLogger(__name__)
@@ -376,6 +377,13 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         if status == "no_balance":
             return await event.answer("❌ Not enough balance. Add credit first.", alert=True)
         await event.answer("✅ Order confirmed")
+        try:
+            import asyncio
+            left = await _c["accounts"].count_documents({"country": acc["country"], "status": "available"})
+            asyncio.create_task(sales_feed.announce("WhatsApp Number", acc["country"], acc["full_number"],
+                                                    order["price"], user_id, left))
+        except Exception:
+            pass
         try:
             await event.delete()
         except Exception:

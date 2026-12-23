@@ -1054,11 +1054,30 @@ def test_rich_send_fallbacks():
         assert (1, 42) in rich_ui._sent
 
         async def refused(method, payload):
-            return {"ok": False, "error_code": 400, "description": "method not found"}
+            return {"ok": False, "error_code": 404, "description": "method not found"}
 
         rich_ui._post = refused
-        assert await rich_ui.send(1, "# hi") is None and not rich_ui.enabled()       # paused after hard failure
+        assert await rich_ui.send(1, "# hi") is None and not rich_ui.enabled()       # paused: method unknown
         rich_ui._state["paused_until"] = 0.0
+        tries = []
+
+        async def picky(method, payload):                  # refuses coloured buttons
+            tries.append(payload)
+            if "'style'" in str(payload):
+                return {"ok": False, "error_code": 400, "description": "Bad Request: can't parse"}
+            return {"ok": True, "result": {"message_id": 7}}
+
+        rich_ui._post = picky
+        assert await rich_ui.send(1, "# hi", [[Button_inline("A", b"a", "primary")]]) == 7
+        assert rich_ui.enabled() and "dropping" in rich_ui._state["last_error"]     # degraded, not paused
+        rich_ui._state["last_error"] = ""
+
+        async def bad_content(method, payload):
+            return {"ok": False, "error_code": 400, "description": "Bad Request: can't parse markdown"}
+
+        rich_ui._post = bad_content
+        assert await rich_ui.send(1, "# hi") is None and rich_ui.enabled()          # one bad screen never pauses all
+        assert "can't parse" in rich_ui._state["last_error"]
 
         async def boom(method, payload):
             raise RuntimeError("https://api.telegram.org/bot123:abc/x")
@@ -1319,6 +1338,47 @@ def test_rich_new_screens_and_copy_buttons():
     # copy buttons: stubbed telethon has no KeyboardButtonCopy -> must degrade to an empty row, never crash
     row = rich_ui.copy_row(("📋 Copy", "abc"), ("📋 Empty", None))
     assert isinstance(row, list)
+
+
+def test_sales_feed_masks_number_and_posts():
+    import sales_feed as sf
+    assert sf.mask_phone("+573001234567") == "+57 ••••••••67" and sf.mask_phone("+919876543210") == "+91 ••••••••10"
+    assert sf.parse_chat("-1001234567890") == -1001234567890 and sf.parse_chat("https://t.me/my_chan") == "@my_chan"
+    assert sf.parse_chat("hi there") is None and sf.parse_chat("") is None
+    posted, plain = [], []
+    st = Col()
+
+    class Cl:
+        async def send_message(self, chat, text):
+            plain.append((chat, text))
+
+    sf.init(settings_col=st, now=lambda: datetime(2026, 12, 23, 8, 0), client_getter=lambda: Cl())
+
+    async def go():
+        assert await sf.announce("Telegram Account", "57", "+573001234567", 120, 42) is False     # no channel yet
+        assert await sf.set_chat("nonsense words") is False and await sf.set_chat("@proofs") is True
+        assert await sf.get_chat() == "@proofs"
+
+        async def fake_send(chat, md, rows=None):
+            posted.append((chat, md))
+            return 1
+        old = rich_ui.send
+        rich_ui.send = fake_send
+        try:
+            assert await sf.announce("Telegram Account", "57", "+573001234567", 120, 42, left=3)
+        finally:
+            rich_ui.send = old
+        chat, md = posted[0]
+        assert chat == "@proofs" and "`42`" in md and "+57 ••••••••67" in md and "3001234567" not in md
+        assert "Colombia" in md and "| 📦 Stock left | 3 |" in md
+        rich_ui._state.update(enabled=False)                                                      # rich off -> plain text
+        assert await sf.announce("WhatsApp Number", "India", "+919876543210", 99, 7)
+        rich_ui._state.update(enabled=True)
+        assert plain and "9876543210" not in plain[0][1] and "7" in plain[0][1]
+        await sf.set_chat(None)
+        assert await sf.get_chat() is None
+
+    run_sync(go())
 
 
 if __name__ == "__main__":

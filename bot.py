@@ -37,6 +37,7 @@ import menu_config
 import menu_admin
 import upi_mail
 import binance_pay
+import sales_feed
 import rich_ui
 import wa_shop
 import premium_emoji
@@ -1598,6 +1599,11 @@ async def callback_handler(event):
             await upi_mail.handle_callback(event, data, user_id, user_states, is_admin)
             return
 
+        # ---------- SALES PROOF CHANNEL ----------
+        if data.startswith("sf_"):
+            await sales_feed.handle_callback(event, data, user_id, user_states, is_admin)
+            return
+
         # ---------- BINANCE (API verified) ----------
         if data.startswith("bnb_"):
             async def _dep_prompt():
@@ -2139,6 +2145,11 @@ async def callback_handler(event):
                 f"👛 Balance After: ₹{new_balance}\n"
                 f"🕐 Time: {now_ist().strftime('%d/%m/%Y %H:%M:%S')} IST"
             )
+            try:
+                left = await accounts_col.count_documents({"country": country, "status": "available"})
+            except Exception:
+                left = None
+            asyncio.create_task(sales_feed.announce("Telegram Account", country, phone, retail_price, user_id, left))
             await event.answer("✅ Purchase successful!", alert=True)
             return
 
@@ -2471,6 +2482,7 @@ async def callback_handler(event):
                 [Button.inline("🏦 Set UPI ID", b"admin_set_upi", style="primary")],
                 [Button.inline("⚡ Instant UPI (Email)", b"upim_admin", style="success")],
                 [Button.inline("🪙 Binance Deposits", b"bnb_admin", style="success")],
+                [Button.inline("📢 Sales Proof Channel", b"sf_admin", style="success")],
                 [Button.inline("🕒 Pending Deposits", b"admin_deposits", style="primary")],
                 [Button.inline("📜 Transaction History", b"admin_transactions", style="primary")],
                 [Button.inline("📜 Withdrawal History", b"admin_withdrawals", style="primary")],
@@ -3829,6 +3841,9 @@ async def handle_message(event):
     elif action and action.startswith("wa_"):
         if await is_admin(user_id):
             await wa_shop.handle_text(event, state, user_states)
+    elif action == "sf_chat":
+        if await is_admin(user_id):
+            await sales_feed.handle_text(event, user_states)
     elif action == "bnb_manual":
         await binance_pay.handle_manual(event, user_states)
     elif action == "bnb_txn":
@@ -4573,6 +4588,7 @@ async def main():
     premium_emoji.init(db, settings_col._col)
     logging.info("Premium emoji hooks: %s", premium_emoji.install())
     await premium_emoji.load()
+    sales_feed.init(settings_col=settings_col._col, now=now_ist, client_getter=lambda: bot)
     wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids,
                  settings_col=settings_col._col)
     await wa_shop.ensure_indexes()
