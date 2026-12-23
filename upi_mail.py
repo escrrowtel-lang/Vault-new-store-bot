@@ -511,7 +511,9 @@ async def start_flow(event, user_id: int, amount: float, user_states: dict | Non
                               minutes=str(WINDOW_MINUTES))
     if user_states is not None:
         user_states[user_id] = {"action": "upim_txn", "dep_id": dep_id}
-    cancel = [[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]]
+    import rich_ui
+    cancel = [r for r in [rich_ui.copy_row(("📋 Copy UPI ID", upi_id), ("📋 Copy amount", f"{round(float(amount), 2):g}"))] if r]
+    cancel.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
     payee = await _c["get_payee"]() if _c.get("get_payee") else ""
     qr = make_qr(upi_id, payee, amount, f"DEP{dep_id[-6:]}")
     if qr is None:

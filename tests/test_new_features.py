@@ -1232,6 +1232,20 @@ def test_rich_welcome_support_and_premium_markdown():
     assert sup.data == b"support_unset"
 
 
+def test_rich_new_screens_and_copy_buttons():
+    import rich_ui, ui_theme
+    md = rich_ui.page("Demo", icon="✨", intro="hi", headers=["A", "B"], rows=[["1", "2"]], align="lr",
+                      notes=["note"], footer="foot")
+    assert md.startswith("# ✨ Demo") and "> hi" in md and "|:---|---:|" in md and "_foot_" in md
+    for out in (ui_theme.rich_balance(100, 20), ui_theme.rich_referral("https://t.me/x?start=1", 3, 15, 4, 2, 50, 30, 100),
+                ui_theme.rich_binance("100", "1.2", "83", "USDT", "123", "TAddr", "TRC20", 20),
+                ui_theme.rich_admin_home([("Users", 5), ("TG stock", 2)])):
+        assert "|" in out, out
+    # copy buttons: stubbed telethon has no KeyboardButtonCopy -> must degrade to an empty row, never crash
+    row = rich_ui.copy_row(("📋 Copy", "abc"), ("📋 Empty", None))
+    assert isinstance(row, list)
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

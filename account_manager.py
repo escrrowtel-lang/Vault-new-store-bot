@@ -1,6 +1,7 @@
 import re
 import logging
 import ui_theme
+import rich_ui
 from datetime import timezone, timedelta
 from telethon import TelegramClient, events, Button, functions
 from telethon.sessions import StringSession
@@ -239,6 +240,9 @@ class AccountManager:
                         Button.inline("🔄 Request New OTP", f"resend_{phone}"),
                         Button.inline("📱 Manage Sessions", f"open_sessions_{phone}")
                     ]]
+                    copy_row = rich_ui.copy_row(("📋 Copy OTP", str(otp)))
+                    if copy_row:
+                        buttons.insert(0, copy_row)
 
                     sold_via = buyer_doc.get("sold_via_scope_id", "master")
                     deliver_client = self._resolve_client(sold_via)

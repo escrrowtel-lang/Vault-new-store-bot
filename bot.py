@@ -1874,7 +1874,11 @@ async def callback_handler(event):
                 [Button.inline("📜 Withdrawal History", b"my_withdrawals", style="primary")],
                 [Button.inline("🔙 Back", b"main", style="primary")]
             ]
-            await event.edit(text, buttons=buttons)
+            copy = rich_ui.copy_row(("📋 Copy my link", ref_link))
+            if copy and username:
+                buttons.insert(0, copy)
+            await rich_ui.present(event, text, buttons, ui_theme.rich_referral(
+                ref_link, cur_percent, cur_max, invited_count, paid_count, total_earned, withdrawable, min_wd))
             await event.answer()
             return
 
@@ -2080,6 +2084,8 @@ async def callback_handler(event):
             await event.edit(
                 success_text,
                 buttons=[
+                    *([r] if (r := rich_ui.copy_row(("📋 Copy number", phone),
+                                                    ("📋 Copy 2FA", twofa_password))) else []),
                     [Button.inline("🔄 Request New OTP", f"resend_{phone}", style="primary")],
                     [Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]
                 ]
@@ -2269,7 +2275,14 @@ async def callback_handler(event):
         if data == "balance":
             user = await users_col.find_one({"user_id": user_id})
             bal = user["balance"] if user else 0
-            await event.edit(await menu_config.render("balance", balance=f"{bal:g}" if isinstance(bal,(int,float)) else bal), buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
+            wd = (user or {}).get("withdrawable_balance", 0) if await is_referral_enabled() else None
+            await rich_ui.present(
+                event,
+                await menu_config.render("balance", balance=f"{bal:g}" if isinstance(bal,(int,float)) else bal),
+                [[Button.inline("💳 Add Credit", b"deposit", style="success")],
+                 [Button.inline("🔙 Back", b"main", style="primary")]],
+                ui_theme.rich_balance(bal, wd),
+            )
             await event.answer()
             return
 
@@ -2378,7 +2391,10 @@ async def callback_handler(event):
                 else:
                     lines.append(ui_theme.history_deposit(item['amount'], date_str))
             txt = ui_theme.history(lines)
-            await event.edit(txt, buttons=[[Button.inline("🔙 Back", b"main", style="primary")]])
+            rich_items = [(i["type"], i["phone"], i["country"], i["amount"], i["date"].strftime('%d/%m/%Y'))
+                          for i in combined]
+            await rich_ui.present(event, txt, [[Button.inline("🔙 Back", b"main", style="primary")]],
+                                  ui_theme.rich_history(rich_items))
             await event.answer()
             return
 
@@ -2401,7 +2417,15 @@ async def callback_handler(event):
                 [Button.inline("📱 WhatsApp Management", b"wa_admin", style="success")],
             ]
             btns.append([Button.inline("🔙 Back", b"main", style="primary")])
-            await event.edit("⚙️ **Admin Panel**\n\nChoose a category:", buttons=btns)
+            try:
+                stats = [("👥 Users", await users_col.count_documents({})),
+                         ("🔐 Telegram accounts in stock", await accounts_col.count_documents({"status": "available"})),
+                         ("📱 WhatsApp numbers listed", len(await wa_shop.available_accounts())),
+                         ("⏳ Deposits waiting", await deposits_col.count_documents({"status": "pending"}))]
+                admin_md = ui_theme.rich_admin_home(stats)
+            except Exception:
+                admin_md = None
+            await rich_ui.present(event, "⚙️ **Admin Panel**\n\nChoose a category:", btns, admin_md)
             await event.answer()
             return
 

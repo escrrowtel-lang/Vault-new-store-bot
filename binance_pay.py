@@ -436,7 +436,14 @@ async def _show_instructions(event, user_id: int, user_states: dict, amount: flo
     text = await _c["render"]("binance_pay", amount=f"{round(float(amount), 2):g}", usdt=dep["usdt"],
                               rate=dep["rate"], coin=coin(), methods=_methods_text(), minutes=str(WINDOW_MINUTES))
     user_states[user_id] = {"action": "bnb_txn", "dep_id": str(dep["_id"]), "kind": "auto"}
-    await event.respond(text, buttons=[[Button.inline("❌ Cancel", b"goto_main_new", style="danger")]])
+    import rich_ui
+    import ui_theme
+    buttons = [r for r in (rich_ui.copy_row(("📋 Amount", dep["usdt"]), ("📋 Pay ID", pay_id())),
+                           rich_ui.copy_row(("📋 Address", address()))) if r]
+    buttons.append([Button.inline("❌ Cancel", b"goto_main_new", style="danger")])
+    md = ui_theme.rich_binance(f"{round(float(amount), 2):g}", dep["usdt"], dep["rate"], coin(), pay_id(),
+                               address(), network(), WINDOW_MINUTES)
+    await rich_ui.respond(event, text, buttons, md)
 
 
 async def start_flow(event, user_id: int, user_states: dict, amount: float) -> None:

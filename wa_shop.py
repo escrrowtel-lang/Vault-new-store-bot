@@ -381,6 +381,22 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         except Exception:
             pass
         number = acc["full_number"] if SHOW_NUMBER_AFTER_CONFIRM else None
+        confirmed_buttons = [r for r in [rich_ui.copy_row(("📋 Copy number", acc["full_number"] if number else None))] if r]
+        confirmed_buttons.append([Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")])
+        confirmed_md = rich_ui.page(
+            "Order Confirmed", icon="✅", intro="Your WhatsApp number is ready.",
+            headers=["Order", "Details"], align="ll",
+            rows=[["🧾 Order ID", f"`#{order['id']}`"],
+                  ["🌍 Country", f"{ui_theme.flag(acc['country'])} {ui_theme.nice_country(acc['country'])}"],
+                  ["📞 Number", f"`{acc['full_number'] if number else acc['display_number']}`"],
+                  ["💰 Price", ui_theme.money(order["price"])]],
+            notes=["📲 Open WhatsApp with this number and request the code.",
+                   "⏳ The admin delivers the OTP right here.",
+                   f"📞 Any problem? Contact admin: {_admin_username()}"],
+            footer="Read the rules below before you start.")
+        if await rich_ui.send(user_id, confirmed_md, confirmed_buttons):
+            await _send_rules(event.client, user_id)
+            return await _notify_new_order(event, order, acc, user_id)
         await event.client.send_message(
             user_id,
             ui_theme.render("Order Confirmed", [
@@ -392,8 +408,13 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
                 ("text", "⏳ Send OTP request now — the admin delivers the code here."),
                 ("text", f"📞 Any problem? Contact admin: {_admin_username()}"),
                 ("text", "After sending OTP, contact admin if any issue.")], icon="✅"),
-            buttons=[[Button.inline("🔙 Main Menu", b"goto_main_new", style="primary")]])
+            buttons=confirmed_buttons)
         await _send_rules(event.client, user_id)               # rules go right below the number
+        await _notify_new_order(event, order, acc, user_id)
+
+
+async def _notify_new_order(event, order: dict, acc: dict, user_id: int) -> None:
+    if True:
         await _notify_admins(
             event.client,
             "📱 **New WhatsApp Order**\n"
@@ -461,7 +482,14 @@ async def _list_screen(event, status: str, page: int) -> None:
     if nav:
         buttons.append(nav)
     buttons.append(_back())
-    await event.edit(text, buttons=buttons)
+    md = rich_ui.page(
+        f"{title} ({len(rows)})", icon="📋" if status == "available" else "🔴",
+        intro="Tap a number below to manage it." if chunk else "Nothing here yet.",
+        headers=["ID", "🌍 Country", "📞 Number", "💰 Price"] if chunk else None,
+        rows=[[f"#{a['id']}", f"{ui_theme.flag(a['country'])} {ui_theme.nice_country(a['country'])}",
+               f"`{a['full_number']}`", ui_theme.money(a["price"])] for a in chunk],
+        align="llll", footer=f"Page {page + 1} of {max(1, -(-len(rows) // APAGE))}")
+    await rich_ui.present(event, text, buttons, md)
 
 
 async def _item_screen(event, account_id: int) -> None:
@@ -523,7 +551,14 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
         text = ui_theme.render(f"Active Orders ({len(orders)})",
                                [("text", "Waiting for the OTP. Tap an order to deliver it.")] if orders
                                else [("text", "__No active orders.__")], icon="🔔")
-        await event.edit(text, buttons=buttons)
+        accs = {a["id"]: a for a in await _c["accounts"].find({}).to_list(length=None)}
+        md = rich_ui.page(
+            f"Active Orders ({len(orders)})", icon="🔔",
+            intro="Waiting for the OTP. Tap an order to deliver it." if orders else "No active orders.",
+            headers=["Order", "👤 User", "📞 Number", "💰 Price"] if orders else None,
+            rows=[[f"#{o['id']}", f"`{o['user_id']}`", f"`{accs.get(o['account_id'], {}).get('full_number', '?')}`",
+                   ui_theme.money(o["price"])] for o in orders[:30]], align="llll")
+        await rich_ui.present(event, text, buttons, md)
     elif data.startswith("wa_a_list_") and num("wa_a_list_") is not None:
         await _list_screen(event, "available", num("wa_a_list_"))
     elif data.startswith("wa_a_sold_") and num("wa_a_sold_") is not None:

@@ -64,6 +64,35 @@ def table(headers: list[str], rows: list[list], align: str | None = None) -> str
     return "\n".join(out)
 
 
+def page(title: str, *, icon: str = "✨", intro: str | None = None, headers=None, rows=None, align=None,
+         notes=None, footer: str | None = None) -> str:
+    """Common look of every rich screen: heading, quoted intro, table, notes, rule and a small footer."""
+    out = [f"# {icon} {title}"]
+    if intro:
+        out += [f"> {intro}"]
+    if headers:
+        out += ["", table(headers, rows or [], align)]
+    for n in notes or []:
+        out += ["", n]
+    if footer:
+        out += ["", "---", f"_{footer}_"]
+    return "\n".join(out)
+
+
+def copy_button(label: str, text: str):
+    """Inline 'copy to clipboard' button, or None when this Telethon is too old (callers skip None)."""
+    try:
+        from telethon.tl.types import KeyboardButtonCopy
+    except Exception:
+        return None
+    return KeyboardButtonCopy(text=label[:64], copy_text=str(text)[:256])
+
+
+def copy_row(*pairs):
+    """[(label, text), ...] -> one keyboard row of copy buttons (empty list when unsupported)."""
+    return [b for b in (copy_button(label, text) for label, text in pairs if text) if b is not None]
+
+
 # ----------------------------------------------------------------------------
 # buttons: Telethon buttons -> Bot API inline_keyboard
 # ----------------------------------------------------------------------------
@@ -89,6 +118,8 @@ def keyboard(rows) -> list[list[dict]] | None:
             if getattr(b, "data", None) is not None:
                 data = b.data.decode() if isinstance(b.data, (bytes, bytearray)) else str(b.data)
                 item["callback_data"] = data
+            elif getattr(b, "copy_text", None):
+                item["copy_text"] = {"text": b.copy_text}
             elif getattr(b, "url", None):
                 item["url"] = b.url
             else:

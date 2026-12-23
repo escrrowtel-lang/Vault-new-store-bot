@@ -356,6 +356,68 @@ def rich_welcome(name: str, user_id, admin: bool, balance, withdrawable=None, tg
     )
 
 
+def rich_balance(balance, withdrawable=None) -> str:
+    import rich_ui
+    rows = [["💰 Available balance", f"**{money(balance)}**"]]
+    if withdrawable is not None:
+        rows.append(["🏦 Withdrawable (referral)", money(withdrawable)])
+    rows.append(["💳 Top-up methods", "⚡ UPI · 🪙 Binance"])
+    return rich_ui.page("My Wallet", icon="💼", intro="Your balance is used for every purchase.",
+                        headers=["Wallet", "Value"], rows=rows, align="lr",
+                        footer="Top up any time - payments are verified automatically.")
+
+
+def rich_history(items) -> str:
+    """items = [(type, phone, country, amount, date_str)] newest first."""
+    import rich_ui
+    if not items:
+        return rich_ui.page("Transaction History", icon="📜", intro="No transactions yet.")
+    rows = []
+    for i, (kind, phone, country, amount, date_str) in enumerate(items, 1):
+        if kind == "Purchase":
+            rows.append([i, "🛒 Purchase", f"{flag(country)} `{phone}`", f"-{money(amount)}", date_str])
+        else:
+            rows.append([i, "💰 Deposit", "Wallet top-up", f"**+{money(amount)}**", date_str])
+    return rich_ui.page("Transaction History", icon="📜", intro=f"Your last {len(items)} transactions.",
+                        headers=["#", "Type", "Details", "Amount", "Date"], rows=rows, align="cllrr",
+                        footer="Showing newest first.")
+
+
+def rich_referral(link, percent, max_bonus, invited, paid, earned, withdrawable, min_wd) -> str:
+    import rich_ui
+    rows = [["👥 Friends invited", f"**{invited}**"], ["✅ Bonus paid", f"**{paid}**"],
+            ["💎 Total earned", f"**{money(earned)}**"], ["🏦 Withdrawable", money(withdrawable)],
+            ["⬇️ Minimum withdrawal", money(min_wd)]]
+    return rich_ui.page(
+        "Referral Program", icon="🎁",
+        intro=f"Earn **{percent}%** of every friend's **first deposit** (up to {money(max_bonus)}).",
+        headers=["Your stats", "Value"], rows=rows, align="lr",
+        notes=["🔗 **Your link**", f"`{link}`"], footer="Share your link and start earning!")
+
+
+def rich_binance(amount, usdt, rate, coin, pay_id, address, network, minutes) -> str:
+    import rich_ui
+    rows = [["💵 Deposit", f"**₹{amount}**"], ["🪙 Send exactly", f"**{usdt} {coin}**"],
+            ["💱 Rate", f"₹{rate} / {coin}"], ["⏱️ Time limit", f"{minutes} minutes"]]
+    if pay_id:
+        rows.append(["⚡ Binance Pay ID", f"`{pay_id}`"])
+    if address:
+        rows.append([f"⛓️ {network or 'Network'} address", f"`{address}`"])
+    return rich_ui.page(
+        "Binance Deposit", icon="🪙", intro=steps(0),
+        headers=["Payment", "Details"], rows=rows, align="ll",
+        notes=["1️⃣ Send **at least** the amount above.", "2️⃣ Send your **Order ID** here."],
+        footer="Verified by the bot automatically - no waiting for an admin.")
+
+
+def rich_admin_home(stats) -> str:
+    """stats = [(label, value)]"""
+    import rich_ui
+    return rich_ui.page("Admin Panel", icon="⚙️", intro="Live overview of your shop.",
+                        headers=["📊 Overview", "Now"], rows=[[a, f"**{b}**"] for a, b in stats], align="lr",
+                        footer="Choose a category below.")
+
+
 def confirm_purchase(country: str, price, stock: int) -> str:
     return render(
         "Confirm Your Order",
