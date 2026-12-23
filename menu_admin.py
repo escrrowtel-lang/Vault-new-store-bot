@@ -51,8 +51,10 @@ def _btn_line(b: dict) -> str:
 
 
 async def _buttons_list(event):
-    rows = [[_b(_btn_line(b), f"mc:be:{b['key']}")] for b in await mc.list_buttons()]
-    await _edit(event, "🔘 **Main menu buttons**\nRow numbers set the layout; buttons in a row keep their order.",
+    rows = [[_b(_btn_line(b), f"mc:be:{b['key']}"), _b("💎" if b.get("icon_doc") else "➕💎", f"mc:bp:{b['key']}", "success")]
+            for b in await mc.list_buttons()]
+    await _edit(event, "🔘 **Main menu buttons**\nRow numbers set the layout; buttons in a row keep their order.\n"
+                "Tap **💎** next to a button to give it a premium icon straight away.",
                 rows + [[_b("➕ Add custom button", "mc:ba", "success")], [_b("🔙 Back", "mc:home")]])
 
 
@@ -64,8 +66,9 @@ async def _button_view(event, key):
             f"Row {b['row']} · position {b['position']} · {'shown' if b.get('enabled', True) else 'hidden'}\n"
             f"Colour: {STYLE_NAMES.get(b.get('style', ''), 'default')}\n"
             f"Premium icon: {'✅ set' if b.get('icon_doc') else 'none'}")
-    rows = [[_b("✏️ Label", f"mc:bf:{key}:label"), _b("😀 Emoji", f"mc:bf:{key}:emoji")],
-            [_b("🎨 Colour", f"mc:bf:{key}:style"), _b("🧹 Clear premium icon", f"mc:bi:{key}")],
+    rows = [[_b("💎 Set premium icon", f"mc:bp:{key}", "success"), _b("🧹 Clear premium icon", f"mc:bi:{key}")],
+            [_b("✏️ Label", f"mc:bf:{key}:label"), _b("😀 Emoji", f"mc:bf:{key}:emoji")],
+            [_b("🎨 Colour", f"mc:bf:{key}:style")],
             [_b("◀️ Left", f"mc:bm:{key}:left"), _b("▶️ Right", f"mc:bm:{key}:right")],
             [_b("🔼 Row up", f"mc:bm:{key}:up"), _b("🔽 Row down", f"mc:bm:{key}:down")],
             [_b("🔁 Show / Hide", f"mc:bt:{key}")]]
@@ -137,6 +140,15 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         await event.respond(f"Send {hint}:", buttons=[[_b("✖️ Cancel", f"mc:be:{arg}", "danger")]])
         return await event.answer()
 
+    if act == "bp" and arg:
+        if not await mc.get_button(arg):
+            return await event.answer("Button not found.", alert=True)
+        user_states[user_id] = {"action": "mc_field", "bkey": arg, "field": "premium"}
+        await event.respond("💎 Send **one premium emoji** now. It becomes this button's icon (shown on the button "
+                            "itself, in front of the label).",
+                            buttons=[[_b("✖️ Cancel", f"mc:be:{arg}", "danger")]])
+        return await event.answer()
+
     if act == "bm" and arg and len(parts) > 3 and parts[3] in ("left", "right", "up", "down"):
         if not await mc.move(arg, parts[3]):
             return await event.answer("Button not found.", alert=True)
@@ -197,6 +209,17 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
         value = plain
         if field == "label" and not 1 <= len(plain) <= 40:
             return await event.respond("❌ Label must be 1–40 characters.")
+        if field == "premium":
+            import premium_emoji
+            pairs = premium_emoji.extract_pairs(msg.raw_text or "", msg.entities or [])
+            if not pairs:
+                return await event.respond("❌ That is not a premium emoji. Send a **premium** (animated / custom) emoji.",
+                                           buttons=[[_b("✖️ Cancel", f"mc:be:{key}", "danger")]])
+            _, doc_id, alt = pairs[0]
+            await mc.set_field(key, "icon_doc", doc_id)
+            await mc.set_field(key, "emoji", alt)
+            user_states.pop(user_id, None)
+            return await event.respond("✅ Premium icon set on this button.", buttons=[[_b("🔙 Button", f"mc:be:{key}")]])
         if field == "emoji":
             import premium_emoji
             pairs = premium_emoji.extract_pairs(msg.raw_text or "", msg.entities or [])

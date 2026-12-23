@@ -614,6 +614,35 @@ def test_premium_emoji_typed_into_saved_text_survives():
     _reset_pe()
 
 
+def test_menu_admin_premium_icon_option():
+    make_menu()
+    import menu_admin
+    ext, mdm = types.ModuleType("telethon.extensions"), types.ModuleType("telethon.extensions.markdown")
+    mdm.unparse = lambda text, ents: text
+    ext.markdown = mdm
+    sys.modules.update({"telethon.extensions": ext, "telethon.extensions.markdown": mdm})
+    ce = E.MessageEntityCustomEmoji
+    out = []
+
+    class Ev:
+        def __init__(self, text, ents=()):
+            self.sender_id = 1
+            self.message = types.SimpleNamespace(text=text, raw_text=text, entities=list(ents))
+
+        async def respond(self, text, buttons=None):
+            out.append(text)
+
+    async def go():
+        users = {1: {"action": "mc_field", "bkey": "balance", "field": "premium"}}
+        await menu_admin.handle_text(Ev("🙂"), users[1], users)                      # normal emoji is refused
+        assert "not a premium" in out[-1] and 1 in users
+        await menu_admin.handle_text(Ev("💎", [ce(offset=0, length=2, document_id=4242)]), users[1], users)
+        b = await mc.get_button("balance")
+        assert b["icon_doc"] == 4242 and b["emoji"] == "💎" and 1 not in users and "Premium icon set" in out[-1]
+
+    run_sync(go())
+
+
 def test_pe_menu_button_icon():
     make_menu()
     _setup_pe({"🛒": (111, "🔥")})
