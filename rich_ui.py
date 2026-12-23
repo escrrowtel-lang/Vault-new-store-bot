@@ -173,10 +173,14 @@ async def _try_send(chat_id, markdown: str, kb, *, premium: bool = True, look: b
 async def send(chat_id: int, markdown: str, rows=None) -> int | None:
     """Send a rich message. Returns its message id, or None when the caller should use the plain screen."""
     if not enabled():
+        _state["last_error"] = ("switched OFF in Theme" if not _state["enabled"] else
+                                "BOT_TOKEN not visible to the bot" if not _token() else "paused after a network/token error")
         return None
     kb = keyboard(rows)
     if rows and kb is None:
-        _state["last_error"] = "a button type that rich messages cannot carry"
+        kinds = sorted({type(getattr(b, "button", b)).__name__ for r in rows for b in (r if isinstance(r, (list, tuple)) else [r])})
+        _state["last_error"] = "a button type that rich messages cannot carry: " + ", ".join(kinds)
+        log.warning("rich message skipped: %s", _state["last_error"])
         return None
     res, stage = {}, ""
     try:
@@ -248,7 +252,11 @@ async def present(event, text: str, buttons, rich_md: str | None = None) -> None
         except Exception:
             pass
         return
-    await event.edit(text, buttons=buttons)
+    from telethon.errors import MessageNotModifiedError
+    try:
+        await event.edit(text, buttons=buttons)
+    except MessageNotModifiedError:          # a double tap on the same button: nothing to change
+        pass
 
 
 def install() -> None:
