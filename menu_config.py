@@ -110,7 +110,7 @@ def check_template(key: str, text: str) -> str | None:
     """Error message, or None when the template is valid for this key."""
     if not text.strip():
         return "The message can't be empty."
-    if len(text) > 3500:
+    if len(premium_emoji.strip_tokens(text)) > 3500:
         return "Too long (max 3500 characters)."
     try:
         fields = [f for _, f, _, _ in string.Formatter().parse(text) if f is not None]

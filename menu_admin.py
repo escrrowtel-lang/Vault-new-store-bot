@@ -174,7 +174,8 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
     user_id = event.sender_id
     action = state.get("action")
     msg = event.message
-    md_text = (msg.text or "").strip()      # markdown, keeps the admin's formatting
+    import premium_emoji
+    md_text = premium_emoji.msg_markdown(msg)   # markdown that keeps the admin's formatting AND premium emoji
     plain = (msg.raw_text or "").strip()
 
     if action == "mc_text":
@@ -214,7 +215,7 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
                 return await event.respond("❌ Send primary, success, danger, or `-`.")
         if field == "target":
             value = md_text
-            if not value or len(value) > 3000:
+            if not value or len(premium_emoji.strip_tokens(value)) > 3000:
                 return await event.respond("❌ Message must be 1–3000 characters.")
         if not await mc.set_field(key, field, value):
             user_states.pop(user_id, None)
@@ -229,7 +230,7 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
         return await event.respond("Now send the message shown when it is tapped (max 3000 characters).")
 
     if action == "mc_new_target":
-        if not md_text or len(md_text) > 3000:
+        if not md_text or len(premium_emoji.strip_tokens(md_text)) > 3000:
             return await event.respond("❌ Message must be 1–3000 characters.")
         try:
             await event.respond(md_text)  # preview: catches broken formatting before saving

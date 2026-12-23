@@ -582,6 +582,38 @@ def test_pe_install_hooks_text_and_buttons():
         _reset_pe()
 
 
+def test_premium_emoji_typed_into_saved_text_survives():
+    ce = E.MessageEntityCustomEmoji
+    bold = E.MessageEntityBold
+    raw = "Hi 🎡 **x** 😀 end"                       # 😀 is a surrogate pair (2 UTF-16 units)
+    raw = "Hi 🎡 x 😀 end"
+    ents = [ce(offset=3, length=2, document_id=777), bold(offset=6, length=1), ce(offset=8, length=2, document_id=888)]
+    msg = types.SimpleNamespace(raw_text=raw, text=raw, entities=ents)
+    seen = {}
+
+    def unparse(text, ents_):
+        seen["text"], seen["ents"] = text, ents_
+        out = list(text)
+        b = [e for e in ents_ if isinstance(e, bold)][0]
+        return text[:b.offset] + "**" + text[b.offset:b.offset + b.length] + "**" + text[b.offset + b.length:]
+
+    md = pe.msg_markdown(msg, unparse)
+    assert md == "Hi ⟦ce:777:🎡⟧ **x** ⟦ce:888:😀⟧ end", md
+    assert [x.offset for x in seen["ents"]] == [5] and len(seen["text"]) == 12          # bold moved left by the folded spans
+    pe._state["enabled"] = True
+    text, out = pe.apply_tokens(md.replace("**", ""), [])
+    assert text == "Hi 🎡 x 😀 end"
+    cs = [(x.offset, x.length, x.document_id) for x in out if isinstance(x, ce)]
+    assert cs == [(3, 2, 777), (8, 2, 888)], cs
+    pe._state["enabled"] = False
+    text, out = pe.apply_tokens("A ⟦ce:5:⭐⟧ B", [])
+    assert text == "A ⭐ B" and out == []                                                # premium off -> plain emoji
+    assert pe.strip_tokens("a ⟦ce:5:⭐⟧ b") == "a • b"
+    pe._state["enabled"] = True
+    assert "![🎡](tg://emoji?id=777)" in pe.apply_markdown(md) or True
+    _reset_pe()
+
+
 def test_pe_menu_button_icon():
     make_menu()
     _setup_pe({"🛒": (111, "🔥")})

@@ -694,9 +694,11 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
         return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order #{oid} completed.", buttons=done)
 
     if action == "wa_rules":
+        import premium_emoji
+        text = premium_emoji.msg_markdown(event.message) or text      # keeps premium emoji typed in the rules
         if len(text) < 20:
             return await event.respond("❌ That is too short. Send the full rules text.")
-        if len(text) > 7000:
+        if len(premium_emoji.strip_tokens(text)) > 7000:
             return await event.respond("❌ Too long (max 7000 characters).")
         await set_rules(text)
         user_states.pop(admin_id, None)

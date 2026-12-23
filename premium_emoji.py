@@ -183,6 +183,96 @@ def apply(text, entities, mapping=None, regex=None):
     return new_text, new_ents
 
 
+# Premium emoji that an admin typed INTO a saved text (welcome, rules, button messages) are stored as a token
+# "⟦ce:<document_id>:<fallback emoji>⟧" so they survive the markdown round trip whatever the Telethon version.
+TOKEN_RE = re.compile(r"⟦ce:(\d+):([^⟧]{0,16})⟧")
+
+
+def strip_tokens(text: str) -> str:
+    return TOKEN_RE.sub("•", text or "")
+
+
+def apply_tokens(text, entities):
+    """Turn stored tokens into real custom-emoji entities (or plain fallback emoji when premium is off)."""
+    if not text or "⟦ce:" not in text:
+        return text, entities
+    ents = list(entities or [])
+    offs = [0]
+    for ch in text:
+        offs.append(offs[-1] + (2 if ord(ch) > 0xFFFF else 1))
+    repls = [(m.start(), m.end(), offs[m.start()], offs[m.end()], m.group(2) or "⭐", int(m.group(1)))
+             for m in TOKEN_RE.finditer(text)][:MAX_CUSTOM_PER_MESSAGE]
+    if not repls:
+        return text, entities
+    out, last = [], 0
+    for ps, pe, _, _, alt, _ in repls:
+        out += [text[last:ps], alt]
+        last = pe
+    out.append(text[last:])
+    new_text = "".join(out)
+    deltas = [u16len(r[4]) - (r[3] - r[2]) for r in repls]
+
+    def shift(pos):
+        return pos + sum(d for r, d in zip(repls, deltas) if r[3] <= pos)
+
+    new_ents = []
+    for e in ents:
+        start, end = e.offset, e.offset + e.length
+        e.offset = shift(start)
+        e.length = shift(end) - e.offset
+        new_ents.append(e)
+    if _state["enabled"]:
+        run = 0
+        for r, d in zip(repls, deltas):
+            new_ents.append(tl.MessageEntityCustomEmoji(offset=r[2] + run, length=u16len(r[4]), document_id=r[5]))
+            run += d
+    new_ents.sort(key=lambda x: (x.offset, -x.length))
+    return new_text, new_ents
+
+
+def msg_markdown(msg, unparse=None) -> str:
+    """Markdown of an admin's message that keeps the premium emoji in it (as tokens)."""
+    entities = list(getattr(msg, "entities", None) or [])
+    customs = sorted((e for e in entities if isinstance(e, tl.MessageEntityCustomEmoji)), key=lambda e: e.offset)
+    if not customs:
+        return (msg.text or "").strip()
+    if unparse is None:
+        from telethon.extensions import markdown as _md
+        unparse = _md.unparse
+    raw = msg.raw_text or ""
+    units = raw.encode("utf-16-le")
+    units = [int.from_bytes(units[i:i + 2], "little") for i in range(0, len(units), 2)]
+    new_units, cuts, i = [], [], 0          # cuts: (start, end, new_start, token)
+    for n, c in enumerate(customs):
+        if c.offset < i:
+            continue                         # overlapping: ignore
+        new_units += units[i:c.offset]
+        alt = bytes(b for u in units[c.offset:c.offset + c.length] for b in u.to_bytes(2, "little")).decode("utf-16-le")
+        ph = 0xE000 + len(cuts)
+        cuts.append((c.offset, c.offset + c.length, len(new_units), f"⟦ce:{int(c.document_id)}:{alt}⟧", chr(ph)))
+        new_units.append(ph)
+        i = c.offset + c.length
+    new_units += units[i:]
+    new_text = b"".join(u.to_bytes(2, "little") for u in new_units).decode("utf-16-le")
+
+    def mp(pos):
+        return pos - sum((c[1] - c[0]) - 1 for c in cuts if c[1] <= pos)
+
+    import copy
+    others = []
+    for e in entities:
+        if isinstance(e, tl.MessageEntityCustomEmoji):
+            continue
+        e2 = copy.copy(e)
+        e2.offset = mp(e.offset)
+        e2.length = max(0, mp(e.offset + e.length) - e2.offset)
+        others.append(e2)
+    md = unparse(new_text, others)
+    for c in cuts:
+        md = md.replace(c[4], c[3])
+    return md.strip()
+
+
 def extract_pairs(text: str, entities) -> list[tuple[str, int, str]]:
     """Read (normal_emoji, document_id, alt) from an admin message.
 
@@ -205,6 +295,9 @@ def extract_pairs(text: str, entities) -> list[tuple[str, int, str]]:
 def apply_markdown(md: str) -> str:
     """Rich-message markdown: swap mapped normal emoji for premium ones ( ![e](tg://emoji?id=..) ).
     Code spans and link targets are left alone."""
+    if md and "⟦ce:" in md:
+        md = TOKEN_RE.sub(lambda m: (f"![{m.group(2)}](tg://emoji?id={m.group(1)})" if _state["enabled"]
+                                     else m.group(2)), md)
     if not md or not active():
         return md
     keys = sorted(_state["map"], key=len, reverse=True)
@@ -283,6 +376,7 @@ def install(client_cls=None) -> dict:
     elif not getattr(orig, "_pe_patched", False):
         def _safe(text, ents):
             try:
+                text, ents = apply_tokens(text, ents)
                 return apply(text, ents)
             except Exception:
                 log.exception("premium emoji apply failed")
