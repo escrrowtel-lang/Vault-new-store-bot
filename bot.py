@@ -4696,6 +4696,13 @@ async def main():
     rich_ui.init(settings_col._col)
     await rich_ui.load()
     rich_ui.install()
+    async def _tell_admins(text):
+        for admin in await get_all_admin_ids():
+            try:
+                await bot.send_message(admin, text)
+            except Exception:
+                pass
+    rich_ui.set_notifier(_tell_admins)
     asyncio.create_task(setup_command_menu())
 
     async def _notify_admins(text):

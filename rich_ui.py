@@ -270,17 +270,41 @@ async def _try_send(chat_id, body: str, kb, *, premium: bool = True, look: bool 
     return await _post("sendRichMessage", payload), ("full" if premium and look else "plain-buttons" if premium else "plain-emoji")
 
 
+_notifier = {"fn": None, "last": {}}
+
+
+def set_notifier(fn) -> None:
+    """fn(text) is awaited to tell the admins why a rich screen was skipped (at most once per reason / 10 min)."""
+    _notifier["fn"] = fn
+
+
+def _fail(reason: str) -> None:
+    _state["last_error"] = reason
+    log.warning("rich message skipped: %s", reason)
+    fn = _notifier["fn"]
+    if fn is None or time.time() - _notifier["last"].get(reason, 0) < 600:
+        return
+    _notifier["last"][reason] = time.time()
+    try:
+        import asyncio
+        asyncio.get_running_loop().create_task(fn(f"⚠️ **Rich table skipped**\nReason: `{reason[:300]}`\n"
+                                                  "The screen was shown as plain text instead."))
+    except Exception:
+        pass
+
+
 async def send(chat_id: int, markdown: str, rows=None, html: str | None = None, html_rows=None) -> int | None:
     """Send a rich message. Returns its message id, or None when the caller should use the plain screen."""
     if not enabled():
-        _state["last_error"] = ("switched OFF in Theme" if not _state["enabled"] else
-                                "BOT_TOKEN not visible to the bot" if not _token() else "paused after a network/token error")
+        if _state["enabled"]:                         # switched OFF by the admin is not worth a message
+            _fail("BOT_TOKEN not visible to the bot" if not _token() else "paused after a network/token error")
+        else:
+            _state["last_error"] = "switched OFF in Theme"
         return None
     kb = keyboard(rows)
     if rows and kb is None:
         kinds = sorted({type(getattr(b, "button", b)).__name__ for r in rows for b in (r if isinstance(r, (list, tuple)) else [r])})
-        _state["last_error"] = "a button type that rich messages cannot carry: " + ", ".join(kinds)
-        log.warning("rich message skipped: %s", _state["last_error"])
+        _fail("a button type that rich messages cannot carry: " + ", ".join(kinds))
         return None
     res, stage = {}, ""
     try:
@@ -303,12 +327,11 @@ async def send(chat_id: int, markdown: str, rows=None, html: str | None = None, 
             log.info("rich message refused at stage %s: %s", stage, str(res.get("description"))[:160])
     except Exception as exc:                      # never log the exception text: it can contain the bot token
         log.warning("rich message failed (%s); using plain text", type(exc).__name__)
-        _state["last_error"] = f"network error ({type(exc).__name__})"
+        _fail(f"network error ({type(exc).__name__})")
         _state["paused_until"] = time.time() + 120
         return None
     if not res.get("ok"):
-        _state["last_error"] = f"{res.get('error_code')} {str(res.get('description'))[:160]}"
-        log.warning("rich message refused: %s", _state["last_error"])
+        _fail(f"Telegram refused it: {res.get('error_code')} {str(res.get('description'))[:160]}")
         if res.get("error_code") in (401, 404, 405):     # method unknown / bad token: stop trying for a while
             _state["paused_until"] = time.time() + 600
         return None
