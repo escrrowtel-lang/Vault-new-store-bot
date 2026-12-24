@@ -154,6 +154,12 @@ class SimpleCollection:
     def distinct(self, key, filt=None, *args, **kwargs):
         return self._col.distinct(key, filt or {}, *args, **kwargs)
 
+    def __getattr__(self, name):
+        """Anything not wrapped above (find_one_and_update, update_many, create_index ...) goes to Motor itself."""
+        if name.startswith("__") or name == "_col":
+            raise AttributeError(name)
+        return getattr(self._col, name)
+
 _raw_accounts_col = db['accounts']
 # Sessions + 2FA passwords are encrypted at rest (see secure_store.py).
 accounts_col = secure_store.EncryptedCollection(_raw_accounts_col)
@@ -4683,7 +4689,7 @@ async def main():
                       deposits_col=deposits_col, now=now_ist, is_admin=is_admin, display_name=get_display_name)
     await user_control.load_banned()
     sales_feed.init(settings_col=settings_col._col, now=now_ist, client_getter=lambda: bot)
-    wa_shop.init(db=db, users_col=users_col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids,
+    wa_shop.init(db=db, users_col=users_col._col, now=now_ist, is_admin=is_admin, admin_ids=get_all_admin_ids,
                  settings_col=settings_col._col)
     await wa_shop.ensure_indexes()
     wa_shop.register(bot)
