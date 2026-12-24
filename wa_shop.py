@@ -383,7 +383,8 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         if status == "no_account":
             return await event.answer("This account was just sold. Please pick another.", alert=True)
         if status == "no_balance":
-            return await event.answer("❌ Not enough balance. Add credit first.", alert=True)
+            return await event.answer(f"❌ Insufficient balance!\nPrice ₹{acc['price']:g}. Add credit and try again.",
+                                      alert=True)
         await event.answer("✅ Order confirmed")
         try:
             import asyncio

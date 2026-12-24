@@ -3246,6 +3246,7 @@ async def callback_handler(event):
 
     except Exception as e:
         logging.error(f"❌ Callback error: {e}", exc_info=True)
+        await report_error_to_admins(event, data if 'data' in locals() else "?", e)
         try:
             await event.answer("❌ Something went wrong.", alert=True)
         except:
@@ -4589,6 +4590,28 @@ async def start_cmd(event):
         return
 
     await show_welcome_menu(event, user_id)
+
+
+_LAST_ERROR_REPORT: dict = {}
+
+
+async def report_error_to_admins(event, data: str, exc: Exception) -> None:
+    """DM the admins a short error line (at most one per error type every 60 s) so a failure is visible at once."""
+    try:
+        import time as _t
+        key = f"{type(exc).__name__}:{data[:20]}"
+        if _t.time() - _LAST_ERROR_REPORT.get(key, 0) < 60:
+            return
+        _LAST_ERROR_REPORT[key] = _t.time()
+        line = (f"⚠️ **Bot error**\nUser: `{getattr(event, 'sender_id', '?')}`\nButton: `{data[:60]}`\n"
+                f"Error: `{type(exc).__name__}: {str(exc)[:200]}`")
+        for admin in await get_all_admin_ids():
+            try:
+                await ctx()['client'].send_message(admin, line)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 # ---------- COMMAND MENU (the "/" list on the left of the message box) ----------
