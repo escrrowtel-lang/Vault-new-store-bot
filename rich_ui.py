@@ -311,7 +311,7 @@ async def _post(method: str, payload: dict) -> dict:
     import aiohttp
 
     url = f"https://api.telegram.org/bot{_token()}/{method}"
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
         async with s.post(url, json=payload) as r:
             return await r.json(content_type=None)
 
@@ -401,13 +401,17 @@ async def send(chat_id: int, markdown: str, rows=None, html: str | None = None, 
     except Exception as exc:                      # never log the exception text: it can contain the bot token
         log.warning("rich message failed (%s); using plain text", type(exc).__name__)
         _fail(f"network error ({type(exc).__name__})")
-        _state["paused_until"] = time.time() + 120
+        _state["fails"] = _state.get("fails", 0) + 1
+        if _state["fails"] >= 3:                  # one slow answer is no reason to drop every table
+            _state["paused_until"] = time.time() + 30
+            _state["fails"] = 0
         return None
     if not res.get("ok"):
         _fail(f"Telegram refused it: {res.get('error_code')} {str(res.get('description'))[:160]}")
         if res.get("error_code") in (401, 404, 405):     # method unknown / bad token: stop trying for a while
             _state["paused_until"] = time.time() + 600
         return None
+    _state["fails"] = 0
     if stage != "full":
         _state["last_error"] = f"worked only after dropping fancy parts ({stage})"
     mid = (res.get("result") or {}).get("message_id")

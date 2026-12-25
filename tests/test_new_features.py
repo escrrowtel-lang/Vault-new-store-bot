@@ -1547,6 +1547,9 @@ def test_rich_keyboard_accepts_unknown_button_classes():
                            [Wrapped("C", types.SimpleNamespace(payload=b"c3"))]])
     assert kb == [[{"text": "A", "callback_data": "a1"}, {"text": "B", "url": "https://x.y"}],
                   [{"text": "C", "callback_data": "c3"}]]
+    import menu_config as _mc
+    assert _mc.fill("Hi {DISPLAY_NAME}!", display_name="Raj") == "Hi Raj!"
+    assert _mc.check_template("welcome", "x {Display_Name}") is None
     class Odd:
         text = "O"
         weird_field = b"odd1"

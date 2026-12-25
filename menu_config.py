@@ -13,6 +13,7 @@ buttons show a message when tapped.  Message texts use {placeholders}.
 from __future__ import annotations
 
 import secrets
+import re
 import string
 from collections.abc import Mapping
 
@@ -99,7 +100,16 @@ class _Safe(dict):
         return "{" + key + "}"
 
 
+_PH = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _norm(text: str) -> str:
+    """{DISPLAY_NAME} works like {display_name}."""
+    return _PH.sub(lambda m: "{" + m.group(1).lower() + "}", text)
+
+
 def fill(text: str, **values) -> str:
+    text = _norm(text)
     try:
         return string.Formatter().vformat(text, (), _Safe(values))
     except (ValueError, IndexError, KeyError, AttributeError):
@@ -112,6 +122,7 @@ def check_template(key: str, text: str) -> str | None:
         return "The message can't be empty."
     if len(premium_emoji.strip_tokens(text)) > 3500:
         return "Too long (max 3500 characters)."
+    text = _norm(text)
     try:
         fields = [f for _, f, _, _ in string.Formatter().parse(text) if f is not None]
     except ValueError as e:
