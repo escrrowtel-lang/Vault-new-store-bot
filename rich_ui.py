@@ -135,6 +135,59 @@ def _payload(b) -> tuple[str, object] | None:
             return "copy_text", d["copy_text"]
         if d.get("url"):
             return "url", d["url"]
+    # nested form: the payload sits inside a sub-object (e.g. ``type``) -> walk it
+    def _walk(o, depth=0):
+        if o is None or depth > 4 or isinstance(o, (int, float, bool)):
+            return None
+        if isinstance(o, (bytes, bytearray)):
+            return ("callback_data", bytes(o)) if o else None
+        if isinstance(o, str):
+            return None
+        items = []
+        if isinstance(o, dict):
+            items = list(o.items())
+        else:
+            try:
+                d = o.to_dict() if hasattr(o, "to_dict") else None
+            except Exception:
+                d = None
+            if isinstance(d, dict):
+                items = list(d.items())
+            else:
+                for n in dir(o):
+                    if n.startswith("_"):
+                        continue
+                    try:
+                        v = getattr(o, n)
+                    except Exception:
+                        continue
+                    if not callable(v):
+                        items.append((n, v))
+        for k, v in items:
+            k = str(k).lower()
+            if k in ("text", "style", "_"):
+                continue
+            if isinstance(v, (bytes, bytearray)) and v:
+                return "callback_data", bytes(v)
+            if isinstance(v, str) and v:
+                if "copy" in k:
+                    return "copy_text", v
+                if k in ("url",) or v.startswith(("http://", "https://", "tg://")):
+                    return "url", v
+                if any(x in k for x in ("data", "payload")):
+                    return "callback_data", v
+        for k, v in items:
+            if str(k).lower() in ("text", "style"):
+                continue
+            r = _walk(v, depth + 1)
+            if r:
+                return r
+        return None
+
+    for obj in (b, inner):
+        r = _walk(obj)
+        if r:
+            return r
     # last resort: guess from whatever public fields the object has
     for obj in (b, inner):
         if obj is None:

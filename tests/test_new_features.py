@@ -1364,7 +1364,7 @@ def test_wa_admin_management_flow():
         status, order, _ = await wa.create_order(7, 1)
         ev = CbEv()
         await wa.handle_callback(ev, "wa_a_active", 1, users)
-        assert "#1" in ev.edits[0][1][0][0].text
+        assert "user 7" in ev.edits[0][1][0][0].text and "#" not in ev.edits[0][1][0][0].text
         ev = CbEv()
         await wa.handle_callback(ev, "wa_a_otp_1", 1, users)
         assert users[1] == {"action": "wa_otp", "id": 1}
@@ -1551,6 +1551,13 @@ def test_rich_keyboard_accepts_unknown_button_classes():
         text = "O"
         weird_field = b"odd1"
     assert rich_ui.keyboard([[Odd()]]) == [[{"text": "O", "callback_data": "odd1"}]], rich_ui.keyboard([[Odd()]])
+    class Cb:
+        def __init__(self): self.data = b"deep1"
+    class Nested:
+        text = "N"
+        style = None
+        def __init__(self): self.type = Cb()
+    assert rich_ui.keyboard([[Nested()]]) == [[{"text": "N", "callback_data": "deep1"}]], rich_ui.keyboard([[Nested()]])
     assert rich_ui.keyboard([[KeyboardInlineButton("Z")]]) is None
 
 

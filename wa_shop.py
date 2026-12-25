@@ -236,6 +236,40 @@ async def available_accounts() -> list[dict]:
     return rows
 
 
+_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _ref(order: dict | None) -> str:
+    """The order reference people see: a short random code like K7M2Q (never the running number)."""
+    if not order:
+        return "?"
+    return order.get("code") or str(order.get("id", "?"))
+
+
+async def _new_code() -> str:
+    import secrets
+    for _ in range(30):
+        code = "".join(secrets.choice(_CODE_CHARS) for _ in range(5))
+        if await _c["orders"].find_one({"code": code}) is None:
+            return code
+    return "".join(secrets.choice(_CODE_CHARS) for _ in range(7))
+
+
+async def _refid(oid: int) -> str:
+    return _ref(await _c["orders"].find_one({"id": oid}))
+
+
+async def _resolve_order_id(arg: str) -> int | None:
+    """Admin typed an order code (K7M2Q) or an old plain number -> the internal numeric id."""
+    arg = (arg or "").strip().lstrip("#")
+    if not arg:
+        return None
+    o = await _c["orders"].find_one({"code": arg.upper()})
+    if o:
+        return o["id"]
+    return int(arg) if arg.isdigit() else None
+
+
 async def create_order(user_id: int, account_id: int) -> tuple[str, dict | None, dict | None]:
     """Buy an account: charge the wallet, mark the account sold, create the pending order.
     The order starts as "confirmed": the buyer gets the number and the rules at once and the admin only has to
@@ -255,7 +289,8 @@ async def create_order(user_id: int, account_id: int) -> tuple[str, dict | None,
         return "no_account", None, None
     order = await _insert_with_id(_c["orders"], {
         "user_id": user_id, "account_id": account_id, "price": price, "status": "confirmed", "otp": None,
-        "created_at": _c["now"](), "confirmed_at": _c["now"](), "completed_at": None})
+        "created_at": _c["now"](), "confirmed_at": _c["now"](), "completed_at": None,
+        "code": await _new_code()})
     return "ok", order, sold
 
 
@@ -403,7 +438,7 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         confirmed_md = rich_ui.page(
             "Order Confirmed", icon="✅", intro="Your WhatsApp number is ready.",
             headers=["Order", "Details"], align="ll",
-            rows=[["🧾 Order ID", f"`#{order['id']}`"],
+            rows=[["🧾 Order ID", f"`{_ref(order)}`"],
                   ["🌍 Country", f"{ui_theme.flag(acc['country'])} {ui_theme.nice_country(acc['country'])}"],
                   ["📞 Number", f"`{acc['full_number'] if number else acc['display_number']}`"],
                   ["💰 Price", ui_theme.money(order["price"])]],
@@ -417,7 +452,7 @@ async def handle_callback(event, data: str, user_id: int, user_states: dict) -> 
         await event.client.send_message(
             user_id,
             ui_theme.render("Order Confirmed", [
-                ("row", "Order ID", f"`#{order['id']}`"),
+                ("row", "Order ID", f"`{_ref(order)}`"),
                 ("row", "Country", f"{ui_theme.flag(acc['country'])} {ui_theme.nice_country(acc['country'])}"),
                 ("row", "Number", f"`{acc['full_number']}`" if number else f"`{acc['display_number']}`"),
                 ("row", "Price", ui_theme.money(order["price"])), ui_theme.GAP,
@@ -435,9 +470,9 @@ async def _notify_new_order(event, order: dict, acc: dict, user_id: int) -> None
         await _notify_admins(
             event.client,
             "📱 **New WhatsApp Order**\n"
-            f"🧾 Order ID: `{order['id']}`\n👤 User ID: `{user_id}`\n"
+            f"🧾 Order ID: `{_ref(order)}`\n👤 User ID: `{user_id}`\n"
             f"🌍 Country: {acc['country']}\n📞 Number: `{acc['full_number']}`\n"
-            f"💰 Price: {ui_theme.money(order['price'])}\n\nDeliver the code: `/otp {order['id']} <otp>` or tap below.",
+            f"💰 Price: {ui_theme.money(order['price'])}\n\nDeliver the code: `/otp {_ref(order)} <otp>` or tap below.",
             [[Button.inline("🔑 Send OTP", f"wa_a_otp_{order['id']}".encode(), style="success")]])
 
 
@@ -527,8 +562,8 @@ async def _item_screen(event, account_id: int) -> None:
         order = await _c["orders"].find_one({"account_id": a["id"], "status": {"$ne": "cancelled"}})
         if order:
             rows.append(("row", "Buyer", f"`{order['user_id']}`"))
-            rows.append(("row", "Order", f"`#{order['id']}` · {order['status']}"))
-            buttons.append([Button.inline(f"🧾 Open order #{order['id']}", f"wa_a_ord_{order['id']}".encode(), style="primary")])
+            rows.append(("row", "Order", f"`{_ref(order)}` · {order['status']}"))
+            buttons.append([Button.inline(f"🧾 Open order {_ref(order)}", f"wa_a_ord_{order['id']}".encode(), style="primary")])
         back = "wa_a_sold_0"
     buttons.append(_back(back))
     await event.edit(ui_theme.render("WhatsApp Number", rows, icon="📞"), buttons=buttons)
@@ -539,7 +574,7 @@ async def _order_screen(event, order_id: int) -> None:
     if o is None:
         return await event.answer("Not found.", alert=True)
     a = await _c["accounts"].find_one({"id": o["account_id"]}) or {}
-    rows = [("row", "Order", f"`#{o['id']}`"), ("row", "Status", o["status"]), ("row", "User", f"`{o['user_id']}`"),
+    rows = [("row", "Order", f"`{_ref(o)}`"), ("row", "Status", o["status"]), ("row", "User", f"`{o['user_id']}`"),
             ("row", "Number", f"`{a.get('full_number', '?')}`"), ("row", "Price", ui_theme.money(o["price"]))]
     if o.get("otp"):
         rows.append(("row", "OTP sent", f"`{o['otp']}`"))
@@ -562,7 +597,7 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
         await _admin_home(event)
     elif data == "wa_a_active":
         orders = await _c["orders"].find({"status": {"$in": ["pending", "confirmed"]}}).sort("id", 1).to_list(length=None)
-        buttons = [[Button.inline(f"🧾 #{o['id']} · user {o['user_id']} · {ui_theme.money(o['price'])}",
+        buttons = [[Button.inline(f"🧾 {_ref(o)} · user {o['user_id']} · {ui_theme.money(o['price'])}",
                                   f"wa_a_ord_{o['id']}".encode(), style="primary")] for o in orders[:30]]
         buttons.append(_back())
         text = ui_theme.render(f"Active Orders ({len(orders)})",
@@ -573,7 +608,7 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
             f"Active Orders ({len(orders)})", icon="🔔",
             intro="Waiting for the OTP. Tap an order to deliver it." if orders else "No active orders.",
             headers=["Order", "👤 User", "📞 Number", "💰 Price"] if orders else None,
-            rows=[[f"#{o['id']}", f"`{o['user_id']}`", f"`{accs.get(o['account_id'], {}).get('full_number', '?')}`",
+            rows=[[f"{_ref(o)}", f"`{o['user_id']}`", f"`{accs.get(o['account_id'], {}).get('full_number', '?')}`",
                    ui_theme.money(o["price"])] for o in orders[:30]], align="llll")
         await rich_ui.present(event, text, buttons, md)
     elif data.startswith("wa_a_list_") and num("wa_a_list_") is not None:
@@ -608,11 +643,11 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
         return await _list_screen(event, "available", 0)
     elif data.startswith("wa_a_otp_") and num("wa_a_otp_") is not None:
         user_states[admin_id] = {"action": "wa_otp", "id": num("wa_a_otp_")}
-        await event.respond(f"🔑 Send the OTP for order `#{num('wa_a_otp_')}` (digits only).",
+        await event.respond(f"🔑 Send the OTP for order `{await _refid(num('wa_a_otp_'))}` (digits only).",
                             buttons=[_back("wa_a_active", "✖️ Cancel")])
     elif data.startswith("wa_a_oc_") and num("wa_a_oc_") is not None:
         oid = num("wa_a_oc_")
-        await event.edit(f"❌ Cancel order `#{oid}`, refund the buyer and put the number back in stock?",
+        await event.edit(f"❌ Cancel order `{await _refid(oid)}`, refund the buyer and put the number back in stock?",
                          buttons=[[Button.inline("✅ Yes, cancel", f"wa_a_ocok_{oid}".encode(), style="danger")],
                                   _back(f"wa_a_ord_{oid}", "✖️ No")])
     elif data.startswith("wa_a_ocok_") and num("wa_a_ocok_") is not None:
@@ -620,7 +655,7 @@ async def admin_callback(event, data: str, admin_id: int, user_states: dict) -> 
         status, order = await cancel_order(oid)
         if status == "ok":
             try:
-                await event.client.send_message(order["user_id"], f"❌ Order #{oid} was cancelled. "
+                await event.client.send_message(order["user_id"], f"❌ Order {_ref(order)} was cancelled. "
                                                 f"{ui_theme.money(order['price'])} is back in your wallet.")
             except Exception:
                 pass
@@ -698,10 +733,10 @@ async def handle_text(event, state: dict, user_states: dict) -> None:
         try:
             await event.client.send_message(
                 order["user_id"], f"🔑 **Your WhatsApp OTP**\n\n`{text}`\n\n"
-                                  f"__Order #{oid} · if it does not work, contact {_admin_username()}__")
+                                  f"__Order {_ref(order)} · if it does not work, contact {_admin_username()}__")
         except Exception:
             return await event.respond("⚠️ OTP saved, but the user could not be messaged.", buttons=done)
-        return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order #{oid} completed.", buttons=done)
+        return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order {_ref(order)} completed.", buttons=done)
 
     if action == "wa_rules":
         import premium_emoji
@@ -753,26 +788,27 @@ async def _cmd(event):
             lines.append("— none —")
         if orders:
             lines.append("\n🧾 **Open orders**")
-            lines += [f"`#{o['id']}` user `{o['user_id']}` · {ui_theme.money(o['price'])} · {o['status']}" for o in orders]
+            lines += [f"`{_ref(o)}` user `{o['user_id']}` · {ui_theme.money(o['price'])} · {o['status']}" for o in orders]
         return await event.respond("\n".join(lines)[:3900])
 
-    oid = _int(args[0]) if args else None
+    oid = await _resolve_order_id(args[0]) if args else None
+    ref = args[0].lstrip('#').upper() if args else ''
     if oid is None:
-        usage = {"confirm": "/confirm <order_id>", "otp": "/otp <order_id> <otp>", "cancelwa": "/cancelwa <order_id>"}
+        usage = {"confirm": "/confirm <order code>", "otp": "/otp <order code> <otp>", "cancelwa": "/cancelwa <order code>"}
         return await event.respond(f"Usage: `{usage[cmd]}`")
 
     if cmd == "confirm":
         status, order = await confirm_order(oid)
         if status != "ok":
             return await event.respond("❌ Order not found." if status == "missing"
-                                       else f"❌ Order #{oid} is already {status[8:]}.")
+                                       else f"❌ Order {ref} is already {status[8:]}.")
         acc = await _c["accounts"].find_one({"id": order["account_id"]})
         try:
             await event.client.send_message(order["user_id"],
                                             confirmed_text(acc["full_number"] if SHOW_NUMBER_AFTER_CONFIRM else None))
         except Exception:
             await event.respond("⚠️ Confirmed, but the user could not be messaged (blocked the bot?).")
-        return await event.respond(f"✅ Order #{oid} confirmed. Deliver the code with `/otp {oid} <otp>`.")
+        return await event.respond(f"✅ Order {ref} confirmed. Deliver the code with `/otp {ref} <otp>`.")
 
     if cmd == "otp":
         otp = args[1] if len(args) > 1 else ""
@@ -781,27 +817,27 @@ async def _cmd(event):
         status, order = await deliver_otp(oid, otp)
         if status != "ok":
             return await event.respond({"missing": "❌ Order not found.",
-                                        "not_confirmed": f"❌ Confirm the order first: `/confirm {oid}`",
+                                        "not_confirmed": f"❌ Confirm the order first: `/confirm {ref}`",
                                         "cancelled": "❌ This order was cancelled."}[status])
         try:
             await event.client.send_message(
                 order["user_id"], f"🔑 **Your WhatsApp OTP**\n\n`{otp}`\n\n"
-                                  f"__Order #{oid} · if it does not work, contact {_admin_username()}__")
+                                  f"__Order {_ref(order)} · if it does not work, contact {_admin_username()}__")
         except Exception:
             return await event.respond("⚠️ OTP saved, but the user could not be messaged.")
-        return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order #{oid} completed.")
+        return await event.respond(f"✅ OTP sent to user `{order['user_id']}` · order {_ref(order)} completed.")
 
     if cmd == "cancelwa":
         status, order = await cancel_order(oid)
         if status != "ok":
             return await event.respond("❌ Order not found." if status == "missing"
-                                       else f"❌ Order #{oid} is already {status[8:]}.")
+                                       else f"❌ Order {ref} is already {status[8:]}.")
         try:
             await event.client.send_message(
-                order["user_id"], f"❌ Order #{oid} was cancelled. {ui_theme.money(order['price'])} is back in your wallet.")
+                order["user_id"], f"❌ Order {ref} was cancelled. {ui_theme.money(order['price'])} is back in your wallet.")
         except Exception:
             pass
-        return await event.respond(f"✅ Order #{oid} cancelled, user refunded, account back in stock.")
+        return await event.respond(f"✅ Order {ref} cancelled, user refunded, account back in stock.")
 
 
 def register(bot) -> None:
