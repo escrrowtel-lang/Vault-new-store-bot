@@ -3824,6 +3824,11 @@ async def handle_message(event):
         return
     state = user_states.get(user_id)
     if not state:
+        logging.info("TEXT from user %s -> main menu (msg %s)", user_id, getattr(event.message, "id", "?"))
+        import time as _t
+        if _t.time() - _START_SEEN.get(("t", user_id), 0) < 3:
+            return
+        _START_SEEN[("t", user_id)] = _t.time()
         await send_main_menu(event)
         return
     action = state.get("action")
@@ -4560,9 +4565,20 @@ async def info_cmd(event):
 
 # ---------- /start ----------
 @bot.on(events.NewMessage(pattern='/start'))
+_START_SEEN: dict = {}
+
+
 async def start_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
+    import time as _t
+    _now = _t.time()
+    _gap = _now - _START_SEEN.get(user_id, 0)
+    _START_SEEN[user_id] = _now
+    logging.info("START from user %s (msg %s, %.1fs since their previous /start, sent %s)", user_id,
+                 getattr(event.message, "id", "?"), min(_gap, 9999), getattr(event.message, "date", "?"))
+    if _gap < 3:                      # a flood of /start (queued taps or a stuck sender) gets one answer, not fifty
+        return
     if user_control.is_banned(user_id) and not await is_admin(user_id):
         await event.respond("🚫 You are blocked from using this bot.")
         return
