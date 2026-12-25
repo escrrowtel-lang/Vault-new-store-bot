@@ -4564,10 +4564,10 @@ async def info_cmd(event):
 
 
 # ---------- /start ----------
-@bot.on(events.NewMessage(pattern='/start'))
 _START_SEEN: dict = {}
 
 
+@bot.on(events.NewMessage(pattern='/start'))
 async def start_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
