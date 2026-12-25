@@ -135,6 +135,26 @@ def _payload(b) -> tuple[str, object] | None:
             return "copy_text", d["copy_text"]
         if d.get("url"):
             return "url", d["url"]
+    # last resort: guess from whatever public fields the object has
+    for obj in (b, inner):
+        if obj is None:
+            continue
+        for name in dir(obj):
+            if name.startswith("_") or name in ("text", "style"):
+                continue
+            try:
+                val = getattr(obj, name)
+            except Exception:
+                continue
+            if callable(val):
+                continue
+            if isinstance(val, (bytes, bytearray)) and val:
+                return "callback_data", bytes(val)
+            if isinstance(val, str) and val:
+                if any(k in name.lower() for k in ("data", "payload")):
+                    return "callback_data", val
+                if val.startswith(("http://", "https://", "tg://")):
+                    return "url", val
     return None
 
 

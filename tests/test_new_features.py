@@ -1547,6 +1547,10 @@ def test_rich_keyboard_accepts_unknown_button_classes():
                            [Wrapped("C", types.SimpleNamespace(payload=b"c3"))]])
     assert kb == [[{"text": "A", "callback_data": "a1"}, {"text": "B", "url": "https://x.y"}],
                   [{"text": "C", "callback_data": "c3"}]]
+    class Odd:
+        text = "O"
+        weird_field = b"odd1"
+    assert rich_ui.keyboard([[Odd()]]) == [[{"text": "O", "callback_data": "odd1"}]], rich_ui.keyboard([[Odd()]])
     assert rich_ui.keyboard([[KeyboardInlineButton("Z")]]) is None
 
 
