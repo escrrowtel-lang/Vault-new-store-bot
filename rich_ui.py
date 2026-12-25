@@ -313,7 +313,11 @@ async def _post(method: str, payload: dict) -> dict:
     url = f"https://api.telegram.org/bot{_token()}/{method}"
     import socket
     # IPv4 only: some VPS have a broken IPv6 route to api.telegram.org, which shows up as random TimeoutErrors
-    conn = aiohttp.TCPConnector(family=socket.AF_INET)
+    try:                                          # system resolver: aiohttp's own (aiodns) fails on some VPS DNS setups
+        from aiohttp.resolver import ThreadedResolver
+        conn = aiohttp.TCPConnector(family=socket.AF_INET, resolver=ThreadedResolver())
+    except Exception:
+        conn = aiohttp.TCPConnector(family=socket.AF_INET)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25), connector=conn) as s:
         async with s.post(url, json=payload) as r:
             return await r.json(content_type=None)
