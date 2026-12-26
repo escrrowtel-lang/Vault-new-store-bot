@@ -842,4 +842,4 @@ async def _cmd(event):
 
 def register(bot) -> None:
     """Attach the admin commands to the Telethon client."""
-    bot.add_event_handler(_cmd, events.NewMessage(pattern=r"(?i)^/(addwa|listwa|confirm|otp|cancelwa)(?:@\w+)?(?:\s|$)"))
+    bot.add_event_handler(_cmd, events.NewMessage(incoming=True, pattern=r"(?i)^/(addwa|listwa|confirm|otp|cancelwa)(?:@\w+)?(?:\s|$)"))

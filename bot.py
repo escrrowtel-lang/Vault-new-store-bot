@@ -1079,7 +1079,7 @@ async def send_main_menu_new(event):
         await ctx()['client'].send_message(event.chat_id, msg, buttons=buttons)
 
 # ---------- BROADCAST COMMAND ----------
-@bot.on(events.NewMessage(pattern=r'^/broadcast(?:$|\s)'))
+@bot.on(events.NewMessage(incoming=True, pattern=r'^/broadcast(?:$|\s)'))
 async def broadcast_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
@@ -3812,7 +3812,7 @@ async def process_deposit_step(event):
 #  8. HANDLE ALL TEXT MESSAGES (including new pyrogram flow)
 # ============================================================
 
-@bot.on(events.NewMessage(func=lambda e: e.is_private and not e.message.text.startswith('/')))
+@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private and not e.message.text.startswith('/')))
 async def handle_message(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
@@ -4470,7 +4470,7 @@ async def handle_message(event):
 
 
 # ---------- /info ----------
-@bot.on(events.NewMessage(pattern=r'^/info(?:$|\s)'))
+@bot.on(events.NewMessage(incoming=True, pattern=r'^/info(?:$|\s)'))
 async def info_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
@@ -4567,7 +4567,7 @@ async def info_cmd(event):
 _START_SEEN: dict = {}
 
 
-@bot.on(events.NewMessage(pattern='/start'))
+@bot.on(events.NewMessage(incoming=True, pattern='/start'))
 async def start_cmd(event):
     set_ctx_from_event(event)
     user_id = event.sender_id
